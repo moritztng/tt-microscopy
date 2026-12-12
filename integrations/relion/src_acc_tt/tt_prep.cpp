@@ -2768,23 +2768,11 @@ static double forward_360_window_f64_centered_avx512(
 	const __m512 half = _mm512_set1_ps(0.5f);
 
 	int y_lo = 0, y_hi = N;
+	const float dc = (float)N * mask_bg;
 	if (is_masked)
 	{
 		while (y_lo < N && t.outer_l[y_lo] == N) y_lo++;
 		while (y_hi > y_lo && t.outer_l[y_hi - 1] == N) y_hi--;
-		const float dc = (float)N * mask_bg;
-		for (int y = 0; y < y_lo; y++)
-		{
-			freq_re[y * STRIDE] = dc;
-			if (cols > 1) std::memset(freq_re + y * STRIDE + 1, 0, (size_t)(cols - 1) * sizeof(float));
-			std::memset(freq_im + y * STRIDE, 0, (size_t)cols * sizeof(float));
-		}
-		for (int y = y_hi; y < N; y++)
-		{
-			freq_re[y * STRIDE] = dc;
-			if (cols > 1) std::memset(freq_re + y * STRIDE + 1, 0, (size_t)(cols - 1) * sizeof(float));
-			std::memset(freq_im + y * STRIDE, 0, (size_t)cols * sizeof(float));
-		}
 	}
 
 	// 1. Row R2C FFTs in blocks of 16 rows
@@ -2894,12 +2882,36 @@ static double forward_360_window_f64_centered_avx512(
 	const __m512d vsc_even = _mm512_setr_pd( sc, -sc,  sc, -sc,  sc, -sc,  sc, -sc);
 	const __m512d vsc_odd  = _mm512_setr_pd(-sc,  sc, -sc,  sc, -sc,  sc, -sc,  sc);
 
+	const __m512 vzero = _mm512_setzero_ps();
+	const __m512 vdc0 = _mm512_maskz_mov_ps((__mmask16)1, _mm512_set1_ps(dc));
 	for (int x0 = 0; x0 < cols; x0 += 16)
 	{
-		for (int y = 0; y < N; y++)
+		if (is_masked)
 		{
-			ar[y] = _mm512_load_ps(freq_re + y * STRIDE + x0);
-			ai[y] = _mm512_load_ps(freq_im + y * STRIDE + x0);
+			const __m512 outer_re = (x0 == 0) ? vdc0 : vzero;
+			for (int y = 0; y < y_lo; y++)
+			{
+				ar[y] = outer_re;
+				ai[y] = vzero;
+			}
+			for (int y = y_lo; y < y_hi; y++)
+			{
+				ar[y] = _mm512_load_ps(freq_re + y * STRIDE + x0);
+				ai[y] = _mm512_load_ps(freq_im + y * STRIDE + x0);
+			}
+			for (int y = y_hi; y < N; y++)
+			{
+				ar[y] = outer_re;
+				ai[y] = vzero;
+			}
+		}
+		else
+		{
+			for (int y = 0; y < N; y++)
+			{
+				ar[y] = _mm512_load_ps(freq_re + y * STRIDE + x0);
+				ai[y] = _mm512_load_ps(freq_im + y * STRIDE + x0);
+			}
 		}
 		fft360_16_avx512(ar, ai, br, bi);
 
