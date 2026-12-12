@@ -1,0 +1,72 @@
+RELION 5 (relion5-minv-cache): TLS zero-copy cache for float32 Minvsigma2s in storeWeightedSums.
+
+op.local_Minvsigma2 is identical for every particle in the same (iter, optics_group, image_size)
+(already cached in double precision in MlOptimiser::precalculateShiftedImagesCtfsAndInvSigma2s),
+yet storeWeightedSums re-converted all image_size (65,160 at box 360) doubles to float32 on
+every particle (368k times/rank = 2.94M times = 2.3 TB DRAM traffic across 8 ranks).
+On CPU builds, cache the converted float32 Minvsigma2s per thread keyed on
+(iter, optics_group, image_size, do_map, src_ptr, v0, vmid) and alias via setHostPtr
+(doFreeHost = false). Bit-exact (0 ULP diffs).
+
+--- a/src/acc/acc_ml_optimiser_impl.h
++++ b/src/acc/acc_ml_optimiser_impl.h
+@@ -5146,27 +5146,57 @@
+ 			======================================================*/
+ 
+ #if !defined(_CUDA_ENABLED) && !defined(_HIP_ENABLED) && !defined(_SYCL_ENABLED)
++			struct TTMinvF32Cache {
++				int iter = -1, og = -1;
++				unsigned long sz = 0;
++				bool do_map = false;
++				const RFLOAT *src_ptr = nullptr;
++				RFLOAT v0 = (RFLOAT)0, vmid = (RFLOAT)0;
++				std::vector<XFLOAT> buf;
++			};
++			static thread_local TTMinvF32Cache t_minv_f32;
++			const RFLOAT *m_src = baseMLO->do_map ? op.local_Minvsigma2.data : nullptr;
++			const RFLOAT m_v0 = (m_src && image_size > 0) ? m_src[0] : (RFLOAT)0;
++			const RFLOAT m_vmid = (m_src && image_size > 1) ? m_src[image_size / 2] : (RFLOAT)0;
++			if (t_minv_f32.iter != baseMLO->iter || t_minv_f32.og != optics_group
++			    || t_minv_f32.sz != image_size || t_minv_f32.do_map != baseMLO->do_map
++			    || t_minv_f32.src_ptr != m_src || t_minv_f32.v0 != m_v0 || t_minv_f32.vmid != m_vmid)
++			{
++				t_minv_f32.buf.resize((size_t)image_size);
++				if (baseMLO->do_map)
++					for (unsigned long i = 0; i < image_size; i++)
++						t_minv_f32.buf[i] = (XFLOAT)m_src[i];
++				else
++					for (unsigned long i = 0; i < image_size; i++)
++						t_minv_f32.buf[i] = (XFLOAT)1;
++				t_minv_f32.iter = baseMLO->iter;
++				t_minv_f32.og = optics_group;
++				t_minv_f32.sz = image_size;
++				t_minv_f32.do_map = baseMLO->do_map;
++				t_minv_f32.src_ptr = m_src;
++				t_minv_f32.v0 = m_v0;
++				t_minv_f32.vmid = m_vmid;
++			}
+ 			AccPtr<XFLOAT> Minvsigma2s = ptrFactory.make<XFLOAT>();
+-			Minvsigma2s.setHostPtr(ttParticleScratch().get_minv((size_t)image_size));
++			Minvsigma2s.setHostPtr(t_minv_f32.buf.data());
+ 			Minvsigma2s.setSize((size_t)image_size);
+ 			Minvsigma2s.doFreeHost = false;
+ #else
+ 			AccPtr<XFLOAT> Minvsigma2s = ptrFactory.make<XFLOAT>((size_t)image_size);
+ #ifdef _SYCL_ENABLED
+ 			Minvsigma2s.setStreamAccType(devAcc);
+ #endif
+ 			Minvsigma2s.allAlloc();
+-#endif
+-
+ 			if (baseMLO->do_map)
+ 				for (unsigned long i = 0; i < image_size; i++)
+ 					Minvsigma2s[i] = op.local_Minvsigma2.data[i];
+ 			else
+ 				for (unsigned long i = 0; i < image_size; i++)
+ 					Minvsigma2s[i] = 1;
+ 
+ 			Minvsigma2s.cpToDevice();
++#endif
+ 
+ 			/*======================================================
+ 			                      CLASS LOOP
