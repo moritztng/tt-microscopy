@@ -1,0 +1,170 @@
+diff --git a/src/ml_model.h b/src/ml_model.h
+--- a/src/ml_model.h
++++ b/src/ml_model.h
+@@ -524,7 +524,7 @@ public:
+ 	void initialise(MlModel &_model, FileName fn_sym = "c1", bool asymmetric_padding = false, bool _skip_gridding = false, bool _pseudo_halfsets = false);
+ 
+ 	// Initialize all weighted sums to zero (with resizing the BPrefs to current_size)
+-	void initZeros();
++	void initZeros(bool zero_bpref = true);
+ 
+ 	// Return the current pack size
+ 	// relion5-peer-memory: with_volumes = false leaves BPref's data and weight out of the pack (and untouched)
+diff --git a/src/ml_model.cpp b/src/ml_model.cpp
+--- a/src/ml_model.cpp
++++ b/src/ml_model.cpp
+@@ -1803,7 +1803,7 @@ void MlWsumModel::initialise(MlModel &_model, FileName fn_sym, bool asymmetric_p
+ 	}
+ }
+ 
+-void MlWsumModel::initZeros()
++void MlWsumModel::initZeros(bool zero_bpref)
+ {
+ 
+ 	LL = 0.;
+@@ -1818,7 +1818,10 @@ void MlWsumModel::initZeros()
+ 
+ 	for (int iclass = 0; iclass < nr_classes * nr_bodies; iclass++)
+ 	{
+-		BPref[iclass].initZeros(current_size);
++		if (zero_bpref)
++			BPref[iclass].initZeros(current_size);
++		else
++			BPref[iclass].initialiseDataAndWeight(current_size);
+ 		if (pseudo_halfsets)
+ 			BPref[iclass + nr_classes].initZeros(current_size);
+ 
+diff --git a/src/ml_optimiser.h b/src/ml_optimiser.h
+--- a/src/ml_optimiser.h
++++ b/src/ml_optimiser.h
+@@ -1011,7 +1011,7 @@ public:
+ 	void expectationSetup(std::vector<bool> cheapSetup);
+ 
+ 	// relion5-peer-memory: do_transform = false leaves the reference transform to the caller
+-	void expectationSetup(bool do_transform = true);
++	void expectationSetup(bool do_transform = true, bool zero_bpref = true);
+ 
+ 	/* Check whether everything fits into memory, possibly adjust nr_pool and setup thread task managers */
+ 	void expectationSetupCheckMemory(int myverb = 1);
+diff --git a/src/ml_optimiser.cpp b/src/ml_optimiser.cpp
+--- a/src/ml_optimiser.cpp
++++ b/src/ml_optimiser.cpp
+@@ -3988,7 +3988,7 @@ void MlOptimiser::expectationSetup(std::vector<bool> cheapSetup)
+     wsum_model.initZeros();
+ }
+ 
+-void MlOptimiser::expectationSetup(bool do_transform)
++void MlOptimiser::expectationSetup(bool do_transform, bool zero_bpref)
+ {
+ #ifdef DEBUG
+     std::cerr << "Entering expectationSetup" << std::endl;
+@@ -4006,7 +4006,7 @@ void MlOptimiser::expectationSetup(bool do_transform)
+     mymodel.setFourierTransformMaps(!fix_tau, bigArrayThreads(), strict_lowres_exp, my_fourier_mask, do_transform);
+ 
+     // Initialise all weighted sums to zero
+-    wsum_model.initZeros();
++    wsum_model.initZeros(zero_bpref);
+ }
+ 
+ void MlOptimiser::expectationSetupCheckMemory(int myverb)
+diff --git a/src/ml_optimiser_mpi.cpp b/src/ml_optimiser_mpi.cpp
+--- a/src/ml_optimiser_mpi.cpp
++++ b/src/ml_optimiser_mpi.cpp
+@@ -1166,7 +1166,12 @@ void MlOptimiserMpi::expectation()
+ 			// TT_RELION_PEER_CHECK=1: every follower also makes the transform itself and says whether it got the same bits
+ 			static const bool check = getenv("TT_RELION_PEER_CHECK") != NULL && atoi(getenv("TT_RELION_PEER_CHECK")) != 0;
+ 			const int root = peerSetupRoot(*this);
+-			MlOptimiser::expectationSetup(node->rank == root || check);
++#ifdef ALTCPU
++			const bool zero_bpref = !do_cpu;
++#else
++			const bool zero_bpref = true;
++#endif
++			MlOptimiser::expectationSetup(node->rank == root || check, zero_bpref);
+ 			TTIT("s_own");
+ 			const size_t own = check ? peerHash(mymodel.PPref[0].data) + peerHash(mymodel.tau2_class[0]) : 0;
+ 			peerArray(*this, root, mymodel.PPref[0].data, false);
+@@ -2038,17 +2043,14 @@ void MlOptimiserMpi::expectation()
+ 
+ 					const int c_ranks = std::max(1, node->size - 1);
+ 					const int c_thr = std::max(1, std::min(bigArrayThreads(), (bigArrayThreads() * 2 + c_ranks - 1) / c_ranks));
++					Complex * __restrict__ bd = wsum_model.BPref[j].data.data;
++					RFLOAT * __restrict__ bw = wsum_model.BPref[j].weight.data;
+ 					#pragma omp parallel for num_threads(c_thr) if((size_t)(s) >= ((size_t)1 << 22))
+ 					for (unsigned long n = 0; n < s; n++)
+ 					{
+-						const XFLOAT rv = reals[3 * n];
+-						const XFLOAT iv = imags[3 * n];
+-						const XFLOAT wv = weights[3 * n];
+-						if (rv != (XFLOAT)0 || iv != (XFLOAT)0 || wv != (XFLOAT)0)
+-						{
+-							wsum_model.BPref[j].data.data[n].real += (RFLOAT) rv;
+-							wsum_model.BPref[j].data.data[n].imag += (RFLOAT) iv;
+-							wsum_model.BPref[j].weight.data[n] += (RFLOAT) wv;
+-						}
++						bd[n].real = (RFLOAT) reals[3 * n];
++						bd[n].imag = (RFLOAT) imags[3 * n];
++						bw[n] = (RFLOAT) weights[3 * n];
+ 					}
+ 
+ 					b->backprojectors[j].clear();
+diff --git a/src/acc/acc_backprojector_impl.h b/src/acc/acc_backprojector_impl.h
+--- a/src/acc/acc_backprojector_impl.h
++++ b/src/acc/acc_backprojector_impl.h
+@@ -10,6 +10,30 @@
+ #include "src/acc/cpu/cpu_kernels/BP.h"
+ #endif
+ 
++#if !defined(_CUDA_ENABLED) && !defined(_HIP_ENABLED) && !defined(_SYCL_ENABLED)
++static std::mutex g_tt_mdl_pool_mu;
++static std::vector<std::pair<XFLOAT*, size_t>> g_tt_mdl_pool;
++static XFLOAT *tt_mdl_pool_alloc(size_t need_bytes, size_t &out_cap)
++{
++	{
++		std::lock_guard<std::mutex> lk(g_tt_mdl_pool_mu);
++		for (auto it = g_tt_mdl_pool.begin(); it != g_tt_mdl_pool.end(); ++it)
++		{
++			if (it->second >= need_bytes) { XFLOAT *ptr = it->first; out_cap = it->second; g_tt_mdl_pool.erase(it); return ptr; }
++		}
++		if (!g_tt_mdl_pool.empty()) { free(g_tt_mdl_pool.back().first); g_tt_mdl_pool.pop_back(); }
++	}
++	out_cap = need_bytes;
++	return (XFLOAT *)allocHugePages(need_bytes);
++}
++static void tt_mdl_pool_free(XFLOAT *ptr, size_t cap)
++{
++	if (!ptr) return;
++	if (cap == 0) { free(ptr); return; }
++	std::lock_guard<std::mutex> lk(g_tt_mdl_pool_mu);
++	if (g_tt_mdl_pool.size() < 4) g_tt_mdl_pool.emplace_back(ptr, cap);
++	else free(ptr);
++}
++#endif
++
+ size_t AccBackprojector::setMdlDim(
+ #ifdef _SYCL_ENABLED
+ 			deviceStream_t dev,
+@@ -54,7 +78,7 @@ size_t AccBackprojector::setMdlDim(
+ 		d_mdlWeight = (XFLOAT*)(stream->syclMalloc(mdlXYZ * sizeof(XFLOAT), syclMallocType::device, "d_mdlWeight"));
+ #else
+-		if (!(d_mdlReal = (XFLOAT *)allocHugePages(3 * mdlXYZ * sizeof(XFLOAT)))) CRITICAL(RAMERR);
++		if (!(d_mdlReal = tt_mdl_pool_alloc(3 * mdlXYZ * sizeof(XFLOAT), allocaton_size))) CRITICAL(RAMERR);
+ 		d_mdlImag   = d_mdlReal + 1;
+ 		d_mdlWeight = d_mdlReal + 2;
+ 
+@@ -616,6 +640,7 @@ void AccBackprojector::clear()
+ 	maxR = 0;
+ 	maxR2 = 0;
+ 	padding_factor = 0;
++	const size_t saved_cap = allocaton_size;
+ 	allocaton_size = 0;
+ 
+ 	if (d_mdlReal != NULL)
+@@ -633,7 +658,7 @@ void AccBackprojector::clear()
+ 		stream->syclFree(d_mdlWeight);
+ #else
+-		free(d_mdlReal);
++		tt_mdl_pool_free(d_mdlReal, saved_cap);
+ 		delete [] mutexes;
+ 		delete splat;
+ 		delete shared;
