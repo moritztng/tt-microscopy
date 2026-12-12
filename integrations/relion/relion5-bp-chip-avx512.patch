@@ -1,0 +1,91 @@
+diff --git a/src/acc/cpu/cpu_kernels/BP.h b/src/acc/cpu/cpu_kernels/BP.h
+--- a/src/acc/cpu/cpu_kernels/BP.h
++++ b/src/acc/cpu/cpu_kernels/BP.h
+@@ -891,29 +891,87 @@
+ 			const int y = iy > img_y_half ? iy - img_y : iy;
+ 			const int xmax = xmax_y[iy];
+ 			const size_t pixel = (size_t)iy * img_x, at = (size_t)(y + img_y_half) * rw;
+ 			XFLOAT *wrow = &rows[at];
++#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(TT_BP_AVX512) && !defined(ACC_DOUBLE_PRECISION)
++			{
++				const __m512 vzero = _mm512_setzero_ps();
++				const __m512i idx_lo = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
++				const __m512i idx_hi = _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
++				const float * __restrict__ ctf_p = g_ctfs + pixel;
++				const float * __restrict__ inv_p = g_Minvsigma2s + pixel;
++				const float * __restrict__ ire_p = g_img_real + pixel;
++				const float * __restrict__ iim_p = g_img_imag + pixel;
++				int x = 0;
++				for (; x + 16 <= xmax; x += 16) {
++					__m512 vc = _mm512_loadu_ps(ctf_p + x);
++					__m512 vg = CTF_PREMULTIPLIED ? _mm512_loadu_ps(inv_p + x) : _mm512_mul_ps(vc, _mm512_loadu_ps(inv_p + x));
++					__m512 vw = _mm512_max_ps(_mm512_mul_ps(vg, vc), vzero);
++					_mm512_storeu_ps(wrow + 2 * x,      _mm512_permutex2var_ps(vw, idx_lo, vzero));
++					_mm512_storeu_ps(wrow + 2 * x + 16, _mm512_permutex2var_ps(vw, idx_hi, vzero));
++					_mm512_storeu_ps(re_g + x, _mm512_mul_ps(_mm512_loadu_ps(ire_p + x), vg));
++					_mm512_storeu_ps(im_g + x, _mm512_mul_ps(_mm512_loadu_ps(iim_p + x), vg));
++				}
++				for (; x < xmax; x++) {
++					const XFLOAT g = CTF_PREMULTIPLIED ? inv_p[x] : ctf_p[x] * inv_p[x];
++					const XFLOAT w = g * ctf_p[x];
++					wrow[2 * x] = w > (XFLOAT) 0.0 ? w : (XFLOAT) 0.0;
++					wrow[2 * x + 1] = (XFLOAT) 0.0;
++					re_g[x] = ire_p[x] * g;
++					im_g[x] = iim_p[x] * g;
++				}
++			}
++#else
+ 			for (int x = 0; x < xmax; x++) {
+ 				const XFLOAT g = CTF_PREMULTIPLIED ? g_Minvsigma2s[pixel + x] : g_ctfs[pixel + x] * g_Minvsigma2s[pixel + x];
+ 				const XFLOAT w = g * g_ctfs[pixel + x];
+ 				wrow[2 * x] = w > (XFLOAT) 0.0 ? w : (XFLOAT) 0.0;
+ 				wrow[2 * x + 1] = (XFLOAT) 0.0;
+ 				re_g[x] = g_img_real[pixel + x] * g;
+ 				im_g[x] = g_img_imag[pixel + x] * g;
+ 			}
++#endif
+ 			if ((size_t)(2 * xmax) < rw)
+ 				memset(wrow + 2 * xmax, 0, (rw - (size_t)(2 * xmax)) * sizeof(XFLOAT));
+ 			for (int ti = 0; ti < nt; ti++) {
+ 				const unsigned long t = (unsigned long)live_t[ti];
+ 				const XFLOAT cy = cos_y[t][y < 0 ? -y : y], sy = y < 0 ? -sin_y[t][-y] : sin_y[t][y];
+ 				const XFLOAT *sx = &sin_x[t][0], *cx = &cos_x[t][0];
+ 				XFLOAT *a = &rows[(size_t)(ti + 1) * iw + at];
++#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(TT_BP_AVX512) && !defined(ACC_DOUBLE_PRECISION)
++				{
++					const __m512 vcy = _mm512_set1_ps(cy);
++					const __m512 vsy = _mm512_set1_ps(sy);
++					const __m512i idx_lo = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
++					const __m512i idx_hi = _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
++					int x = 0;
++					for (; x + 16 <= xmax; x += 16) {
++						__m512 vsx = _mm512_loadu_ps(sx + x);
++						__m512 vcx = _mm512_loadu_ps(cx + x);
++						__m512 vss = _mm512_add_ps(_mm512_mul_ps(vsx, vcy), _mm512_mul_ps(vcx, vsy));
++						__m512 vcc = _mm512_sub_ps(_mm512_mul_ps(vcx, vcy), _mm512_mul_ps(vsx, vsy));
++						__m512 vrg = _mm512_loadu_ps(re_g + x);
++						__m512 vig = _mm512_loadu_ps(im_g + x);
++						__m512 ore = _mm512_sub_ps(_mm512_mul_ps(vcc, vrg), _mm512_mul_ps(vss, vig));
++						__m512 oim = _mm512_add_ps(_mm512_mul_ps(vcc, vig), _mm512_mul_ps(vss, vrg));
++						_mm512_storeu_ps(a + 2 * x,      _mm512_permutex2var_ps(ore, idx_lo, oim));
++						_mm512_storeu_ps(a + 2 * x + 16, _mm512_permutex2var_ps(ore, idx_hi, oim));
++					}
++					for (; x < xmax; x++) {
++						const XFLOAT ss = sx[x] * cy + cx[x] * sy;
++						const XFLOAT cc = cx[x] * cy - sx[x] * sy;
++						a[2 * x] = cc * re_g[x] - ss * im_g[x];
++						a[2 * x + 1] = cc * im_g[x] + ss * re_g[x];
++					}
++				}
++#else
+ 				#pragma omp simd
+ 				for (int x = 0; x < xmax; x++) {
+ 					const XFLOAT ss = sx[x] * cy + cx[x] * sy;
+ 					const XFLOAT cc = cx[x] * cy - sx[x] * sy;
+ 					a[2 * x] = cc * re_g[x] - ss * im_g[x];
+ 					a[2 * x + 1] = cc * im_g[x] + ss * re_g[x];
+ 				}
++#endif
+ 				if ((size_t)(2 * xmax) < rw)
+ 					memset(a + 2 * xmax, 0, (rw - (size_t)(2 * xmax)) * sizeof(XFLOAT));
+ 			}
