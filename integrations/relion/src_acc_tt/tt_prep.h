@@ -152,6 +152,12 @@ double forward_360_window_f64_centered(const Tables &t, const float *real, int c
                                        double *spectrum_out, bool is_masked = false,
                                        float mask_bg = 0.0f);
 
+// AVX-512/AVX2 FP64 in-place scaling and paired low-frequency window+scale extraction (used in do_store).
+void scale_f64_inplace(double *data, size_t count, double scale);
+void window_scale_f64_pair(const double *src_a, const double *src_b,
+                           double *dst_a, double *dst_b,
+                           int n, int cur, double scale);
+
 // TT_RELION_RAW_SHM=<path>: lock-free shared-memory cache of raw n x n float32 particle images keyed by
 // part_id only (100% hit rate after iteration 1, bit-exact to .mrcs, ~54.6 GB for 105k x 360^2).
 bool raw_shm_enabled();
