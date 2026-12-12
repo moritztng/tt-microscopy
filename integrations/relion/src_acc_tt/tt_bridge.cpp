@@ -1735,7 +1735,44 @@ void wavg_accum_f32_avx512(double * __restrict__ dst, const float * __restrict__
 		__m512d vs = _mm512_cvtps_pd(_mm256_loadu_ps(src + s));
 		_mm512_storeu_pd(dst + s, _mm512_fmadd_pd(vw, vs, vd));
 	}
-	for (; s < S; s++) dst[s] += w * (double)src[s];
+	if (s < S) {
+		const __mmask8 m = (__mmask8)((1u << (S - s)) - 1u);
+		__m512d vd = _mm512_maskz_loadu_pd(m, dst + s);
+		__m512d vs = _mm512_cvtps_pd(_mm512_castps512_ps256(_mm512_maskz_loadu_ps((__mmask16)m, src + s)));
+		_mm512_mask_storeu_pd(dst + s, m, _mm512_fmadd_pd(vw, vs, vd));
+	}
+}
+
+__attribute__((target("avx512f")))
+void wavg_accum4_f32_avx512(double * __restrict__ dst,
+                            const float * __restrict__ r0, double w0,
+                            const float * __restrict__ r1, double w1,
+                            const float * __restrict__ r2, double w2,
+                            const float * __restrict__ r3, double w3, long S)
+{
+	const __m512d vw0 = _mm512_set1_pd(w0);
+	const __m512d vw1 = _mm512_set1_pd(w1);
+	const __m512d vw2 = _mm512_set1_pd(w2);
+	const __m512d vw3 = _mm512_set1_pd(w3);
+	long s = 0;
+	for (; s + 8 <= S; s += 8) {
+		__m512d vd = _mm512_loadu_pd(dst + s);
+		vd = _mm512_fmadd_pd(vw0, _mm512_cvtps_pd(_mm256_loadu_ps(r0 + s)), vd);
+		vd = _mm512_fmadd_pd(vw1, _mm512_cvtps_pd(_mm256_loadu_ps(r1 + s)), vd);
+		vd = _mm512_fmadd_pd(vw2, _mm512_cvtps_pd(_mm256_loadu_ps(r2 + s)), vd);
+		vd = _mm512_fmadd_pd(vw3, _mm512_cvtps_pd(_mm256_loadu_ps(r3 + s)), vd);
+		_mm512_storeu_pd(dst + s, vd);
+	}
+	if (s < S) {
+		const __mmask8 m = (__mmask8)((1u << (S - s)) - 1u);
+		const __mmask16 m16 = (__mmask16)m;
+		__m512d vd = _mm512_maskz_loadu_pd(m, dst + s);
+		vd = _mm512_fmadd_pd(vw0, _mm512_cvtps_pd(_mm512_castps512_ps256(_mm512_maskz_loadu_ps(m16, r0 + s))), vd);
+		vd = _mm512_fmadd_pd(vw1, _mm512_cvtps_pd(_mm512_castps512_ps256(_mm512_maskz_loadu_ps(m16, r1 + s))), vd);
+		vd = _mm512_fmadd_pd(vw2, _mm512_cvtps_pd(_mm512_castps512_ps256(_mm512_maskz_loadu_ps(m16, r2 + s))), vd);
+		vd = _mm512_fmadd_pd(vw3, _mm512_cvtps_pd(_mm512_castps512_ps256(_mm512_maskz_loadu_ps(m16, r3 + s))), vd);
+		_mm512_mask_storeu_pd(dst + s, m, vd);
+	}
 }
 
 __attribute__((target("avx512f")))
@@ -1748,7 +1785,43 @@ void wavg_accum_f64_avx512(double * __restrict__ dst, const double * __restrict_
 		__m512d vs = _mm512_loadu_pd(src + s);
 		_mm512_storeu_pd(dst + s, _mm512_fmadd_pd(vw, vs, vd));
 	}
-	for (; s < S; s++) dst[s] += w * src[s];
+	if (s < S) {
+		const __mmask8 m = (__mmask8)((1u << (S - s)) - 1u);
+		__m512d vd = _mm512_maskz_loadu_pd(m, dst + s);
+		__m512d vs = _mm512_maskz_loadu_pd(m, src + s);
+		_mm512_mask_storeu_pd(dst + s, m, _mm512_fmadd_pd(vw, vs, vd));
+	}
+}
+
+__attribute__((target("avx512f")))
+void wavg_accum4_f64_avx512(double * __restrict__ dst,
+                            const double * __restrict__ r0, double w0,
+                            const double * __restrict__ r1, double w1,
+                            const double * __restrict__ r2, double w2,
+                            const double * __restrict__ r3, double w3, long S)
+{
+	const __m512d vw0 = _mm512_set1_pd(w0);
+	const __m512d vw1 = _mm512_set1_pd(w1);
+	const __m512d vw2 = _mm512_set1_pd(w2);
+	const __m512d vw3 = _mm512_set1_pd(w3);
+	long s = 0;
+	for (; s + 8 <= S; s += 8) {
+		__m512d vd = _mm512_loadu_pd(dst + s);
+		vd = _mm512_fmadd_pd(vw0, _mm512_loadu_pd(r0 + s), vd);
+		vd = _mm512_fmadd_pd(vw1, _mm512_loadu_pd(r1 + s), vd);
+		vd = _mm512_fmadd_pd(vw2, _mm512_loadu_pd(r2 + s), vd);
+		vd = _mm512_fmadd_pd(vw3, _mm512_loadu_pd(r3 + s), vd);
+		_mm512_storeu_pd(dst + s, vd);
+	}
+	if (s < S) {
+		const __mmask8 m = (__mmask8)((1u << (S - s)) - 1u);
+		__m512d vd = _mm512_maskz_loadu_pd(m, dst + s);
+		vd = _mm512_fmadd_pd(vw0, _mm512_maskz_loadu_pd(m, r0 + s), vd);
+		vd = _mm512_fmadd_pd(vw1, _mm512_maskz_loadu_pd(m, r1 + s), vd);
+		vd = _mm512_fmadd_pd(vw2, _mm512_maskz_loadu_pd(m, r2 + s), vd);
+		vd = _mm512_fmadd_pd(vw3, _mm512_maskz_loadu_pd(m, r3 + s), vd);
+		_mm512_mask_storeu_pd(dst + s, m, vd);
+	}
 }
 
 __attribute__((target("avx2,fma")))
@@ -1969,6 +2042,41 @@ bool wavgFusedNative(
 	if (!kf.rows_f32.empty())
 	{
 		const float * __restrict__ rows_p = kf.rows_f32.data();
+#if defined(__x86_64__) || defined(_M_X64)
+		if (has_avx512)
+		{
+			const float *pr[4]; double pw[4]; int pn = 0;
+			const float *ar[4]; double aw[4]; int an = 0;
+			for (long o = 0; o < O; o++)
+			{
+				if (!sc.any_o[(size_t)o]) continue;
+				const float *ro = rows_p + o * stride_o;
+				const double *wfo = sc.wf.data() + o * Tf;
+				for (long j = 0; j < Tf; j++)
+				{
+					const double wv = wfo[j];
+					if (wv == 0.0) continue;
+					pr[pn] = ro + j * S;
+					pw[pn] = wv;
+					if (++pn == 4)
+					{
+						wavg_accum4_f32_avx512(parts_p, pr[0], pw[0], pr[1], pw[1], pr[2], pw[2], pr[3], pw[3], S);
+						pn = 0;
+					}
+				}
+				ar[an] = ro + Tf * S;
+				aw[an] = sc.w_o_sum[(size_t)o];
+				if (++an == 4)
+				{
+					wavg_accum4_f32_avx512(aa_p, ar[0], aw[0], ar[1], aw[1], ar[2], aw[2], ar[3], aw[3], S);
+					an = 0;
+				}
+			}
+			for (int k = 0; k < pn; k++) wavg_accum_f32_avx512(parts_p, pr[k], pw[k], S);
+			for (int k = 0; k < an; k++) wavg_accum_f32_avx512(aa_p, ar[k], aw[k], S);
+		}
+		else
+#endif
 		for (long o = 0; o < O; o++)
 		{
 			if (!sc.any_o[(size_t)o]) continue;
@@ -1980,8 +2088,7 @@ bool wavgFusedNative(
 				if (wv == 0.0) continue;
 				const float * __restrict__ r = ro + j * S;
 #if defined(__x86_64__) || defined(_M_X64)
-				if (has_avx512) wavg_accum_f32_avx512(parts_p, r, wv, S);
-				else if (has_avx2) wavg_accum_f32_avx2(parts_p, r, wv, S);
+				if (has_avx2) wavg_accum_f32_avx2(parts_p, r, wv, S);
 				else
 #endif
 				{
@@ -1992,8 +2099,7 @@ bool wavgFusedNative(
 			const double wo = sc.w_o_sum[(size_t)o];
 			const float * __restrict__ rz = ro + Tf * S;
 #if defined(__x86_64__) || defined(_M_X64)
-			if (has_avx512) wavg_accum_f32_avx512(aa_p, rz, wo, S);
-			else if (has_avx2) wavg_accum_f32_avx2(aa_p, rz, wo, S);
+			if (has_avx2) wavg_accum_f32_avx2(aa_p, rz, wo, S);
 			else
 #endif
 			{
@@ -2005,6 +2111,41 @@ bool wavgFusedNative(
 	else
 	{
 		const double * __restrict__ rows_p = kf.rows.data();
+#if defined(__x86_64__) || defined(_M_X64)
+		if (has_avx512)
+		{
+			const double *pr[4]; double pw[4]; int pn = 0;
+			const double *ar[4]; double aw[4]; int an = 0;
+			for (long o = 0; o < O; o++)
+			{
+				if (!sc.any_o[(size_t)o]) continue;
+				const double *ro = rows_p + o * stride_o;
+				const double *wfo = sc.wf.data() + o * Tf;
+				for (long j = 0; j < Tf; j++)
+				{
+					const double wv = wfo[j];
+					if (wv == 0.0) continue;
+					pr[pn] = ro + j * S;
+					pw[pn] = wv;
+					if (++pn == 4)
+					{
+						wavg_accum4_f64_avx512(parts_p, pr[0], pw[0], pr[1], pw[1], pr[2], pw[2], pr[3], pw[3], S);
+						pn = 0;
+					}
+				}
+				ar[an] = ro + Tf * S;
+				aw[an] = sc.w_o_sum[(size_t)o];
+				if (++an == 4)
+				{
+					wavg_accum4_f64_avx512(aa_p, ar[0], aw[0], ar[1], aw[1], ar[2], aw[2], ar[3], aw[3], S);
+					an = 0;
+				}
+			}
+			for (int k = 0; k < pn; k++) wavg_accum_f64_avx512(parts_p, pr[k], pw[k], S);
+			for (int k = 0; k < an; k++) wavg_accum_f64_avx512(aa_p, ar[k], aw[k], S);
+		}
+		else
+#endif
 		for (long o = 0; o < O; o++)
 		{
 			if (!sc.any_o[(size_t)o]) continue;
@@ -2016,8 +2157,7 @@ bool wavgFusedNative(
 				if (wv == 0.0) continue;
 				const double * __restrict__ r = ro + j * S;
 #if defined(__x86_64__) || defined(_M_X64)
-				if (has_avx512) wavg_accum_f64_avx512(parts_p, r, wv, S);
-				else if (has_avx2) wavg_accum_f64_avx2(parts_p, r, wv, S);
+				if (has_avx2) wavg_accum_f64_avx2(parts_p, r, wv, S);
 				else
 #endif
 				{
@@ -2028,8 +2168,7 @@ bool wavgFusedNative(
 			const double wo = sc.w_o_sum[(size_t)o];
 			const double * __restrict__ rz = ro + Tf * S;
 #if defined(__x86_64__) || defined(_M_X64)
-			if (has_avx512) wavg_accum_f64_avx512(aa_p, rz, wo, S);
-			else if (has_avx2) wavg_accum_f64_avx2(aa_p, rz, wo, S);
+			if (has_avx2) wavg_accum_f64_avx2(aa_p, rz, wo, S);
 			else
 #endif
 			{
