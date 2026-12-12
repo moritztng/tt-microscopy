@@ -1,0 +1,61 @@
+diff --git a/src/acc/acc_ml_optimiser_impl.h b/src/acc/acc_ml_optimiser_impl.h
+--- a/src/acc/acc_ml_optimiser_impl.h
++++ b/src/acc/acc_ml_optimiser_impl.h
+@@ -2951,27 +2951,8 @@
+ 			const double *dm = (const double *)src_m2.data;
+ 			XFLOAT *dst_re = &Fimg_[img_re_offset];
+ 			XFLOAT *dst_im = &Fimg_[img_im_offset];
+-			if (old_y == (long int)exp_current_image_size && old_x == cur_x2)
+-			{
+-				TTPrep::trans2_pack(dm, ctf_ptr, dst_re, dst_im, (size_t)image_size, inv_scale, do_ctf_div);
+-			}
+-			else
+-			{
+-				const long int top_rows = (long int)exp_current_image_size / 2;
+-				for (long int y = 0; y < top_rows; y++)
+-				{
+-					const long int base = y * cur_x2;
+-					TTPrep::trans2_pack(dm + 2L * y * old_x, do_ctf_div ? ctf_ptr + base : nullptr,
+-						dst_re + base, dst_im + base, (size_t)cur_x2, inv_scale, do_ctf_div);
+-				}
+-				for (long int y = top_rows; y < (long int)exp_current_image_size; y++)
+-				{
+-					const long int sy = y - (long int)exp_current_image_size + old_y;
+-					const long int base = y * cur_x2;
+-					TTPrep::trans2_pack(dm + 2L * sy * old_x, do_ctf_div ? ctf_ptr + base : nullptr,
+-						dst_re + base, dst_im + base, (size_t)cur_x2, inv_scale, do_ctf_div);
+-				}
+-			}
++			TTPrep::trans2_pack_circle(dm, ctf_ptr, dst_re, dst_im,
++				(long)exp_current_image_size, (long)cur_x2, (long)old_y, (long)old_x, inv_scale, do_ctf_div);
+ 		}
+ 		else
+ #endif
+@@ -5010,25 +4991,8 @@
+ #if defined _TT_ENABLED && !defined ACC_DOUBLE_PRECISION
+ 				if (sizeof(RFLOAT) == sizeof(double) && sizeof(Complex) == 2 * sizeof(double))
+ 				{
+-					if (old_y == cur_dim && old_x == cur_x)
+-					{
+-						TTPrep::trans3_deinterleave((const double *)dm, (const double *)dn, dst_re, dst_im, dst_nre, dst_nim, (size_t)image_size);
+-					}
+-					else
+-					{
+-						const long int top_rows = cur_dim / 2;
+-						for (long int y = 0; y < top_rows; y++)
+-						{
+-							const long int base = y * cur_x;
+-							TTPrep::trans3_deinterleave((const double *)(dm + y * old_x), (const double *)(dn + y * old_x), dst_re + base, dst_im + base, dst_nre + base, dst_nim + base, (size_t)cur_x);
+-						}
+-						for (long int y = top_rows; y < cur_dim; y++)
+-						{
+-							const long int sy = y - cur_dim + old_y;
+-							const long int base = y * cur_x;
+-							TTPrep::trans3_deinterleave((const double *)(dm + sy * old_x), (const double *)(dn + sy * old_x), dst_re + base, dst_im + base, dst_nre + base, dst_nim + base, (size_t)cur_x);
+-						}
+-					}
++					TTPrep::trans3_deinterleave_circle((const double *)dm, (const double *)dn,
++						dst_re, dst_im, dst_nre, dst_nim, (long)cur_dim, (long)cur_x, (long)old_y, (long)old_x);
+ 				}
+ 				else
+ #endif
