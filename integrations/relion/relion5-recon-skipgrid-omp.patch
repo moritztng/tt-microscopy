@@ -1,0 +1,110 @@
+diff --git a/src/backprojector.cpp b/src/backprojector.cpp
+--- a/src/backprojector.cpp
++++ b/src/backprojector.cpp
+@@ -1705,32 +1705,53 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
+ 	if (skip_gridding || max_iter_preweight <= 0)
+ 	{
+ 		RCTIC(ReconTimer,ReconS_3);
+-		Fconv.initZeros(); // to remove any stuff from the input volume
+ 		Projector::decenter(data, Fconv, max_r2);
+ 
+ 		// Prevent divisions by zero: set Fweight to at least 1/1000th of the radially averaged weight at that resolution
+ 		// beyond r_max, set Fweight to at least 1/1000th of the radially averaged weight at r_max;
+ 		MultidimArray<RFLOAT> radavg_weight(r_max), counter(r_max);
++		radavg_weight.initZeros();
++		counter.initZeros();
+ 		const int round_max_r2 = ROUND(r_max * padding_factor * r_max * padding_factor);
+-		FOR_ALL_ELEMENTS_IN_FFTW_TRANSFORM(Fweight)
++		const int r_thr = std::max(1, bigArrayThreads() / 2);
++		const long int fz = (long int)ZSIZE(Fweight);
++		const long int fy = (long int)YSIZE(Fweight);
++		const long int fx = (long int)XSIZE(Fweight);
++		const RFLOAT inv_pf = (RFLOAT)1.0 / padding_factor;
++		#pragma omp parallel num_threads(r_thr) if(MULTIDIM_SIZE(Fweight) >= ((size_t)1 << 18))
+ 		{
+-			const int r2 = kp * kp + ip * ip + jp * jp;
+-			// Note that (r < ires) != (r2 < max_r2), because max_r2 = ROUND(r_max * padding_factor)^2.
+-			// We have to use round_max_r2 = ROUND((r_max * padding_factor)^2).
+-			// e.g. k = 0, i = 7, j = 28, max_r2 = 841, r_max = 16, padding_factor = 18.
+-			if (r2 < round_max_r2)
++			std::vector<RFLOAT> rad_l((size_t)r_max, (RFLOAT)0.);
++			std::vector<RFLOAT> cnt_l((size_t)r_max, (RFLOAT)0.);
++			#pragma omp for schedule(static)
++			for (long int k = 0; k < fz; k++)
+ 			{
+-				const int ires = FLOOR(sqrt((RFLOAT)r2) / padding_factor);
+-				if (ires >= XSIZE(radavg_weight))
++				const int kp = (k < fx) ? (int)k : (int)(k - fz);
++				const long int kp2 = (long int)kp * kp;
++				for (long int i = 0; i < fy; i++)
+ 				{
+-					std::cerr << " k= " << k << " i= " << i << " j= " << j << std::endl;
+-					std::cerr << " ires= " << ires << " XSIZE(radavg_weight)= " << XSIZE(radavg_weight) << std::endl;
+-					REPORT_ERROR("BUG: ires >=XSIZE(radavg_weight) ");
++					const int ip = (i < fx) ? (int)i : (int)(i - fy);
++					const long int kip2 = kp2 + (long int)ip * ip;
++					if (kip2 >= round_max_r2) continue;
++					const RFLOAT *fw_row = &DIRECT_A3D_ELEM(Fweight, k, i, 0);
++					for (long int j = 0; j < fx; j++)
++					{
++						const long int r2 = kip2 + j * j;
++						if (r2 >= round_max_r2) break;
++						const int ires = FLOOR(sqrt((RFLOAT)r2) * inv_pf);
++						if (ires < r_max)
++						{
++							rad_l[(size_t)ires] += fw_row[j];
++							cnt_l[(size_t)ires] += (RFLOAT)1.;
++						}
++					}
+ 				}
+-				DIRECT_A1D_ELEM(radavg_weight, ires) += DIRECT_A3D_ELEM(Fweight, k, i, j);
+-				DIRECT_A1D_ELEM(counter, ires) += 1.;
++			}
++			#pragma omp critical(tt_skipgrid_radavg)
++			for (int s = 0; s < r_max; s++)
++			{
++				DIRECT_A1D_ELEM(radavg_weight, s) += rad_l[(size_t)s];
++				DIRECT_A1D_ELEM(counter, s) += cnt_l[(size_t)s];
+ 			}
+ 		}
+ 
+@@ -1770,6 +1791,7 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
+ 				DIRECT_A3D_ELEM(Fconv, k, i, j) /= weight;
+ 			}
+ 		}
++		RCTOC(ReconTimer,ReconS_3);
+ 	}
+ 	else
+ 	{
+@@ -2855,7 +2877,15 @@ void BackProjector::windowToOridimRealSpace(FourierTransformer &transformer, Mul
+ 		}
+ 
+ 		// Stage 1: Z-axis 1D c2c backward FFT for active (j, i) pencils -> T1[z_w][j][i]
+-		std::vector<Complex> T1((size_t)N * (size_t)Xin * (size_t)Yin, Complex(0., 0.));
++		// Reuse a persistent uninitialized buffer so we avoid single-threaded 1.5GB zero-init + mmap/munmap faults.
++		static Complex *T1 = NULL;
++		static size_t T1_cap = 0;
++		const size_t T1_need = (size_t)N * (size_t)Xin * (size_t)Yin;
++		if (T1_need > T1_cap)
++		{
++			T1 = (Complex *)realloc(T1, T1_need * sizeof(Complex));
++			T1_cap = T1_need;
++		}
+ 		#pragma omp parallel num_threads(r_thr)
+ 		{
+ 			std::vector<Complex> buf_z(P);
+@@ -2900,10 +2930,14 @@ void BackProjector::windowToOridimRealSpace(FourierTransformer &transformer, Mul
+ 			{
+ 				for (int j = 0; j < Xin; j++)
+ 				{
++					const long int j2 = (long int)j * j;
+ 					memset(buf_y.data(), 0, (size_t)P * sizeof(Complex));
+ 					const Complex *src = &T1[((size_t)z * (size_t)Xin + (size_t)j) * (size_t)Yin];
+ 					for (int i = 0; i < Yin; i++)
++					{
++						if (do_pad && (long int)ip_arr[i] * ip_arr[i] + j2 > max_r2) continue;
+ 						buf_y[i_out[i]] = src[i];
++					}
+ 					WIN_FFTW_(execute_dft)(plan_c2c, (win_fftw_cplx *)buf_y.data(), (win_fftw_cplx *)buf_y.data());
+ 					for (int y = 0; y < N; y++)
+ 						T2[(size_t)y * (size_t)Xin + (size_t)j] = buf_y[w0 + y];

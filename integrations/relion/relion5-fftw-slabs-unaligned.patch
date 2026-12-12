@@ -1,0 +1,62 @@
+diff --git a/src/fftw.cpp b/src/fftw.cpp
+--- a/src/fftw.cpp
++++ b/src/fftw.cpp
+@@ -249,17 +249,19 @@ void FourierTransformer::setReal(MultidimArray<RFLOAT> &input, bool force_new_pl
+ 			{
+ 				FFTW_(complex) *fourier = (FFTW_(complex)*) MULTIDIM_ARRAY(fFourier);
+ 				RFLOAT *real = MULTIDIM_ARRAY(*fReal);
+-				// Slabs need every z slice aligned like the first one, or FFTW's SIMD plans do not apply to it.
+-				slabs = ndim == 3 && bigArrayThreads() > 1 && MULTIDIM_SIZE(input) >= ((size_t)1 << 18) &&
+-				        FFTW_(alignment_of)(real + YXSIZE(input)) == FFTW_(alignment_of)(real) &&
+-				        FFTW_(alignment_of)((RFLOAT*)(fourier + YXSIZE(fFourier))) == FFTW_(alignment_of)((RFLOAT*)fourier) &&
+-				        FFTW_(alignment_of)((RFLOAT*)(fourier + XSIZE(fFourier))) == FFTW_(alignment_of)((RFLOAT*)fourier);
++				// Odd pad_size (2*(ROUND(pf*r_max)+1)+1 in BackProjector::reconstruct) has odd YXSIZE,
++				// so adjacent z-slices differ in 16B alignment; use FFTW_UNALIGNED so 3D slabs still parallelize.
++				const bool aligned_slabs =
++				        FFTW_(alignment_of)(real + YXSIZE(input)) == FFTW_(alignment_of)(real) &&
++				        FFTW_(alignment_of)((RFLOAT*)(fourier + YXSIZE(fFourier))) == FFTW_(alignment_of)((RFLOAT*)fourier) &&
++				        FFTW_(alignment_of)((RFLOAT*)(fourier + XSIZE(fFourier))) == FFTW_(alignment_of)((RFLOAT*)fourier);
++				slabs = ndim == 3 && bigArrayThreads() > 1 && MULTIDIM_SIZE(input) >= ((size_t)1 << 18);
+ 				if (slabs)
+ 				{
++					const unsigned slab_flags = aligned_slabs ? FFTW_ESTIMATE : (FFTW_ESTIMATE | FFTW_UNALIGNED);
+ 					FFTW_(iodim) z = {N[0], (int)YXSIZE(fFourier), (int)YXSIZE(fFourier)}, x = {(int)XSIZE(fFourier), 1, 1};
+-					fPlanForward = FFTW_(plan_dft_r2c_2d)(N[1], N[2], real, fourier, FFTW_ESTIMATE);
+-					fPlanBackward = FFTW_(plan_dft_c2r_2d)(N[1], N[2], fourier, real, FFTW_ESTIMATE);
+-					fPlanSlabsZ[0] = FFTW_(plan_guru_dft)(1, &z, 1, &x, fourier, fourier, FFTW_FORWARD, FFTW_ESTIMATE);
+-					fPlanSlabsZ[1] = FFTW_(plan_guru_dft)(1, &z, 1, &x, fourier, fourier, FFTW_BACKWARD, FFTW_ESTIMATE);
++					fPlanForward = FFTW_(plan_dft_r2c_2d)(N[1], N[2], real, fourier, slab_flags);
++					fPlanBackward = FFTW_(plan_dft_c2r_2d)(N[1], N[2], fourier, real, slab_flags);
++					fPlanSlabsZ[0] = FFTW_(plan_guru_dft)(1, &z, 1, &x, fourier, fourier, FFTW_FORWARD, slab_flags);
++					fPlanSlabsZ[1] = FFTW_(plan_guru_dft)(1, &z, 1, &x, fourier, fourier, FFTW_BACKWARD, slab_flags);
+ 					if (fPlanSlabsZ[0] == NULL || fPlanSlabsZ[1] == NULL)
+ 						REPORT_ERROR("FFTW plans cannot be created");
+ 				}
+@@ -390,10 +392,11 @@ void FourierTransformer::Transform(int sign)
+ 			if (slabs)
+ 			{
+ 				FFTW_(complex) *fourier = (FFTW_(complex)*) MULTIDIM_ARRAY(fFourier);
+-				#pragma omp parallel for num_threads(bigArrayThreads())
++				const int slab_thr = std::max(1, bigArrayThreads() / 2);
++				#pragma omp parallel for num_threads(slab_thr)
+ 				for (long int k = 0; k < ZSIZE(*fReal); k++)
+ 					FFTW_(execute_dft_r2c)(fPlanForward, MULTIDIM_ARRAY(*fReal) + k * YXSIZE(*fReal), fourier + k * YXSIZE(fFourier));
+-				#pragma omp parallel for num_threads(bigArrayThreads())
++				#pragma omp parallel for num_threads(slab_thr)
+ 				for (long int i = 0; i < YSIZE(fFourier); i++)
+ 					FFTW_(execute_dft)(fPlanSlabsZ[0], fourier + i * XSIZE(fFourier), fourier + i * XSIZE(fFourier));
+ 			}
+@@ -422,10 +425,11 @@ void FourierTransformer::Transform(int sign)
+ 			if (slabs)
+ 			{
+ 				FFTW_(complex) *fourier = (FFTW_(complex)*) MULTIDIM_ARRAY(fFourier);
+-				#pragma omp parallel for num_threads(bigArrayThreads())
++				const int slab_thr = std::max(1, bigArrayThreads() / 2);
++				#pragma omp parallel for num_threads(slab_thr)
+ 				for (long int i = 0; i < YSIZE(fFourier); i++)
+ 					FFTW_(execute_dft)(fPlanSlabsZ[1], fourier + i * XSIZE(fFourier), fourier + i * XSIZE(fFourier));
+-				#pragma omp parallel for num_threads(bigArrayThreads())
++				#pragma omp parallel for num_threads(slab_thr)
+ 				for (long int k = 0; k < ZSIZE(*fReal); k++)
+ 					FFTW_(execute_dft_c2r)(fPlanBackward, fourier + k * YXSIZE(fFourier), MULTIDIM_ARRAY(*fReal) + k * YXSIZE(*fReal));
+ 			}
