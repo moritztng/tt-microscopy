@@ -1,0 +1,74 @@
+RELION 5 (relion5-ttprep-dostore-fast): pass is_masked=true, mask_bg=bg in do_store, write directly into Fnomask/Fimg when cur == n, and use AVX-512 window_scale_f64_pair / scale_f64_inplace.
+
+--- a/src/acc/acc_ml_optimiser_impl.h
++++ b/src/acc/acc_ml_optimiser_impl.h
+@@ -540,48 +540,48 @@
+                     if (n == 360 && sizeof(RFLOAT) == sizeof(double) && TTPrep::has_fft360_avx512())
+                     {
+                         static thread_local MultidimArray<Complex> Fnomask_full, Fimg_full;
+                         static thread_local std::vector<double> power_full;
+                         const int ix = n / 2 + 1, ox = cur / 2 + 1;
+-                        Fnomask_full.resize(1, n, ix);
+-                        Fimg_full.resize(1, n, ix);
++                        MultidimArray<Complex> &fn_full = (cur == n) ? Fnomask : Fnomask_full;
++                        MultidimArray<Complex> &fi_full = (cur == n) ? Fimg : Fimg_full;
++                        if (cur < n)
++                        {
++                            Fnomask_full.resize(1, n, ix);
++                            Fimg_full.resize(1, n, ix);
++                        }
+                         float bg = 0.0f;
+                         if (tt_raw_img)
+                             TTPrep::shift_bg_nocenter(tt_raw_img, n, 1.0f, dx, dy, tables, shifted, bg);
+                         else if (tt_img)
+                             TTPrep::shift_bg_nocenter(tt_img->data, n, 1.0f, dx, dy, tables, shifted, bg);
+                         else
+                             TTPrep::shift_bg_nocenter(img().data, n, 1.0f, dx, dy, tables, shifted, bg);
+ 
+-                        TTPrep::forward_360_window_f64_centered(tables, shifted, n, scale, (double*)Fnomask_full.data, false, 0, nullptr);
+-                        baseMLO->mydata.obsModel.demodulatePhase(optics_group, Fnomask_full);
+-                        baseMLO->mydata.obsModel.divideByMtf(optics_group, Fnomask_full);
++                        TTPrep::forward_360_window_f64_centered(tables, shifted, n, scale, (double*)fn_full.data, false, 0, nullptr);
++                        baseMLO->mydata.obsModel.demodulatePhase(optics_group, fn_full);
++                        baseMLO->mydata.obsModel.divideByMtf(optics_group, fn_full);
+ 
+                         TTPrep::mask_inplace_nocenter(tables, bg, shifted);
+                         power_full.resize(ix);
+                         double hxi2 = TTPrep::forward_360_window_f64_centered(
+-                            tables, shifted, n, scale, (double*)Fimg_full.data, true, ox, power_full.data());
++                            tables, shifted, n, scale, (double*)fi_full.data, true, ox, power_full.data(), true, bg);
+ 
+                         TTPrep::cache_store_img_f64_both(
+                             part_id, dx, dy, n,
+-                            (const double*)Fnomask_full.data, (const double*)Fimg_full.data, power_full.data());
++                            (const double*)fn_full.data, (const double*)fi_full.data, power_full.data());
+ 
+                         const double nc = (double)normcorr_val;
+-                        const double *src_fn = (const double*)Fnomask_full.data;
+-                        const double *src_fi = (const double*)Fimg_full.data;
+-                        double *dst_fn = (double*)Fnomask.data;
+-                        double *dst_fi = (double*)Fimg.data;
+-                        const size_t cnt = 2UL * (size_t)ox;
+-                        for (int i = 0; i < cur; i++)
++                        if (cur == n)
+                         {
+-                            const size_t srow = 2UL * (size_t)(i < ox ? i : i - cur + n) * (size_t)ix;
+-                            const size_t drow = 2UL * (size_t)i * (size_t)ox;
+-                            #pragma omp simd
+-                            for (size_t j = 0; j < cnt; j++)
+-                            {
+-                                dst_fn[drow + j] = src_fn[srow + j] * nc;
+-                                dst_fi[drow + j] = src_fi[srow + j] * nc;
+-                            }
++                            const size_t total = 2UL * (size_t)n * (size_t)ix;
++                            TTPrep::scale_f64_inplace((double*)Fnomask.data, total, nc);
++                            TTPrep::scale_f64_inplace((double*)Fimg.data, total, nc);
+                         }
++                        else
++                        {
++                            TTPrep::window_scale_f64_pair((const double*)Fnomask_full.data, (const double*)Fimg_full.data,
++                                                          (double*)Fnomask.data, (double*)Fimg.data, n, cur, nc);
++                        }
+                         op.highres_Xi2_img.at(img_id) = 0.;
+                         if (cur < n)
+                         {

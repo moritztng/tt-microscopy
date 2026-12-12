@@ -3521,4 +3521,148 @@ void reduce_wdiff2s(size_t image_size, const int * __restrict__ mresol_p,
 	out_norm += acc_norm;
 }
 
+#if defined(__x86_64__)
+__attribute__((target("avx512f")))
+static void scale_f64_inplace_avx512(double * __restrict__ data, size_t count, double scale)
+{
+	const __m512d vs = _mm512_set1_pd(scale);
+	size_t i = 0;
+	for (; i + 16 <= count; i += 16)
+	{
+		_mm512_storeu_pd(data + i,     _mm512_mul_pd(_mm512_loadu_pd(data + i),     vs));
+		_mm512_storeu_pd(data + i + 8, _mm512_mul_pd(_mm512_loadu_pd(data + i + 8), vs));
+	}
+	for (; i + 8 <= count; i += 8)
+		_mm512_storeu_pd(data + i, _mm512_mul_pd(_mm512_loadu_pd(data + i), vs));
+	if (i < count)
+	{
+		const __mmask8 m = (uint8_t)((1u << (count - i)) - 1u);
+		_mm512_mask_storeu_pd(data + i, m, _mm512_mul_pd(_mm512_maskz_loadu_pd(m, data + i), vs));
+	}
+}
+
+__attribute__((target("avx512f")))
+static void scale_f64_copy_avx512(const double * __restrict__ src, double * __restrict__ dst, size_t count, double scale)
+{
+	const __m512d vs = _mm512_set1_pd(scale);
+	size_t i = 0;
+	for (; i + 16 <= count; i += 16)
+	{
+		_mm512_storeu_pd(dst + i,     _mm512_mul_pd(_mm512_loadu_pd(src + i),     vs));
+		_mm512_storeu_pd(dst + i + 8, _mm512_mul_pd(_mm512_loadu_pd(src + i + 8), vs));
+	}
+	for (; i + 8 <= count; i += 8)
+		_mm512_storeu_pd(dst + i, _mm512_mul_pd(_mm512_loadu_pd(src + i), vs));
+	if (i < count)
+	{
+		const __mmask8 m = (uint8_t)((1u << (count - i)) - 1u);
+		_mm512_mask_storeu_pd(dst + i, m, _mm512_mul_pd(_mm512_maskz_loadu_pd(m, src + i), vs));
+	}
+}
+
+__attribute__((target("avx2")))
+static void scale_f64_inplace_avx2(double * __restrict__ data, size_t count, double scale)
+{
+	const __m256d vs = _mm256_set1_pd(scale);
+	size_t i = 0;
+	for (; i + 4 <= count; i += 4)
+		_mm256_storeu_pd(data + i, _mm256_mul_pd(_mm256_loadu_pd(data + i), vs));
+	for (; i < count; i++) data[i] *= scale;
+}
+
+__attribute__((target("avx2")))
+static void scale_f64_copy_avx2(const double * __restrict__ src, double * __restrict__ dst, size_t count, double scale)
+{
+	const __m256d vs = _mm256_set1_pd(scale);
+	size_t i = 0;
+	for (; i + 4 <= count; i += 4)
+		_mm256_storeu_pd(dst + i, _mm256_mul_pd(_mm256_loadu_pd(src + i), vs));
+	for (; i < count; i++) dst[i] = src[i] * scale;
+}
+#endif
+
+void scale_f64_inplace(double *data, size_t count, double scale)
+{
+	if (scale == 1.0 || count == 0) return;
+#if defined(__x86_64__)
+	static const bool has_avx512 = __builtin_cpu_supports("avx512f");
+	static const bool has_avx2 = __builtin_cpu_supports("avx2");
+	if (has_avx512) { scale_f64_inplace_avx512(data, count, scale); return; }
+	if (has_avx2) { scale_f64_inplace_avx2(data, count, scale); return; }
+#endif
+	for (size_t i = 0; i < count; i++) data[i] *= scale;
+}
+
+void window_scale_f64_pair(const double *src_a, const double *src_b,
+                           double *dst_a, double *dst_b,
+                           int n, int cur, double scale)
+{
+	const int ix = n / 2 + 1, ox = cur / 2 + 1;
+	const size_t cnt = 2UL * (size_t)ox;
+	if (cur == n)
+	{
+		const size_t total = (size_t)n * cnt;
+		if (scale == 1.0)
+		{
+			if (dst_a != src_a) std::memcpy(dst_a, src_a, total * sizeof(double));
+			if (dst_b != src_b) std::memcpy(dst_b, src_b, total * sizeof(double));
+			return;
+		}
+#if defined(__x86_64__)
+		static const bool has_avx512 = __builtin_cpu_supports("avx512f");
+		static const bool has_avx2 = __builtin_cpu_supports("avx2");
+		if (has_avx512)
+		{
+			scale_f64_copy_avx512(src_a, dst_a, total, scale);
+			scale_f64_copy_avx512(src_b, dst_b, total, scale);
+			return;
+		}
+		if (has_avx2)
+		{
+			scale_f64_copy_avx2(src_a, dst_a, total, scale);
+			scale_f64_copy_avx2(src_b, dst_b, total, scale);
+			return;
+		}
+#endif
+		for (size_t j = 0; j < total; j++) { dst_a[j] = src_a[j] * scale; dst_b[j] = src_b[j] * scale; }
+		return;
+	}
+#if defined(__x86_64__)
+	static const bool has_avx512 = __builtin_cpu_supports("avx512f");
+	static const bool has_avx2 = __builtin_cpu_supports("avx2");
+#endif
+	for (int i = 0; i < cur; i++)
+	{
+		const size_t srow = 2UL * (size_t)(i < ox ? i : i - cur + n) * (size_t)ix;
+		const size_t drow = (size_t)i * cnt;
+		if (scale == 1.0)
+		{
+			std::memcpy(dst_a + drow, src_a + srow, cnt * sizeof(double));
+			std::memcpy(dst_b + drow, src_b + srow, cnt * sizeof(double));
+		}
+		else
+		{
+#if defined(__x86_64__)
+			if (has_avx512)
+			{
+				scale_f64_copy_avx512(src_a + srow, dst_a + drow, cnt, scale);
+				scale_f64_copy_avx512(src_b + srow, dst_b + drow, cnt, scale);
+				continue;
+			}
+			if (has_avx2)
+			{
+				scale_f64_copy_avx2(src_a + srow, dst_a + drow, cnt, scale);
+				scale_f64_copy_avx2(src_b + srow, dst_b + drow, cnt, scale);
+				continue;
+			}
+#endif
+			for (size_t j = 0; j < cnt; j++)
+			{
+				dst_a[drow + j] = src_a[srow + j] * scale;
+				dst_b[drow + j] = src_b[srow + j] * scale;
+			}
+		}
+	}
+}
+
 }
