@@ -1,26 +1,28 @@
 --- a/src/acc/cpu/cpu_kernels/wavg.h
 +++ b/src/acc/cpu/cpu_kernels/wavg.h
-@@ -35,7 +35,7 @@
+@@ -35,8 +35,6 @@
  	const XFLOAT * RESTRICT g_img_real,
  	const XFLOAT * RESTRICT g_img_imag,
- 	const XFLOAT * RESTRICT g_ctfs,
+-	const XFLOAT * RESTRICT g_ctfs,
 -	XFLOAT * RESTRICT g_wdiff2s_parts,
 +	const int * RESTRICT xmax_y,
  	XFLOAT * RESTRICT g_wdiff2s_AA,
- 	XFLOAT * RESTRICT g_wdiff2s_XA,
- 	XFLOAT part_scale)
-@@ -64,7 +64,6 @@
+-	XFLOAT * RESTRICT g_wdiff2s_XA,
+-	XFLOAT part_scale)
++	XFLOAT * RESTRICT g_wdiff2s_XA)
+ {
+@@ -64,7 +63,5 @@
  
  	const __m512 v_idx0 = _mm512_setr_ps(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
  	const __m512 v_zero = _mm512_setzero_ps();
 -	const __m512 v_two = _mm512_set1_ps((XFLOAT)2.0);
  	const __m512 v_sw = _mm512_set1_ps(zrows.sw);
- 	const __m512 v_ps = _mm512_set1_ps(part_scale);
+-	const __m512 v_ps = _mm512_set1_ps(part_scale);
  	const __m512i v_sgn = _mm512_set1_epi32((int)0x80000000u);
-@@ -110,13 +109,14 @@
+@@ -109,21 +106,13 @@
  		const XFLOAT *img_r = g_img_real + pixel;
  		const XFLOAT *img_i = g_img_imag + pixel;
- 		const XFLOAT *ctf_p = g_ctfs + pixel;
+-		const XFLOAT *ctf_p = g_ctfs + pixel;
 -		XFLOAT *wp_p = g_wdiff2s_parts + pixel;
  		XFLOAT *xa_p = g_wdiff2s_XA + pixel;
  		XFLOAT *aa_p = g_wdiff2s_AA + pixel;
@@ -34,8 +36,16 @@
 +			for (; x + 16 <= xend_r; x += 16) {
  				__m512 vrr = _mm512_loadu_ps(cr + x);
  				__m512 vri = _mm512_loadu_ps(ci + x);
- 				if (REFCTF) {
-@@ -152,17 +152,13 @@
+-				if (REFCTF) {
+-					__m512 vctf = _mm512_loadu_ps(ctf_p + x);
+-					vrr = _mm512_mul_ps(vrr, vctf);
+-					vri = _mm512_mul_ps(vri, vctf);
+-				} else {
+-					vrr = _mm512_mul_ps(vrr, v_ps);
+-					vri = _mm512_mul_ps(vri, v_ps);
+-				}
+ 				__m512 vr0 = _mm512_loadu_ps(gr0 + x);
+@@ -152,26 +138,14 @@
  				__m512 vti = _mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir));
  				__m512 vxa = _mm512_add_ps(_mm512_mul_ps(vrr, vtr), _mm512_mul_ps(vri, vti));
  				__m512 vaa = _mm512_add_ps(_mm512_mul_ps(vrr, vrr), _mm512_mul_ps(vri, vri));
@@ -55,7 +65,16 @@
  				const __mmask16 km = (uint16_t)((1u << rem) - 1u);
  				__m512 vrr = _mm512_maskz_loadu_ps(km, cr + x);
  				__m512 vri = _mm512_maskz_loadu_ps(km, ci + x);
-@@ -199,12 +195,8 @@
+-				if (REFCTF) {
+-					__m512 vctf = _mm512_maskz_loadu_ps(km, ctf_p + x);
+-					vrr = _mm512_mul_ps(vrr, vctf);
+-					vri = _mm512_mul_ps(vri, vctf);
+-				} else {
+-					vrr = _mm512_mul_ps(vrr, v_ps);
+-					vri = _mm512_mul_ps(vri, v_ps);
+-				}
+ 				__m512 vr0 = _mm512_maskz_loadu_ps(km, gr0 + x);
+@@ -199,12 +173,8 @@
  				__m512 vti = _mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir));
  				__m512 vxa = _mm512_add_ps(_mm512_mul_ps(vrr, vtr), _mm512_mul_ps(vri, vti));
  				__m512 vaa = _mm512_add_ps(_mm512_mul_ps(vrr, vrr), _mm512_mul_ps(vri, vri));
@@ -68,7 +87,23 @@
  				_mm512_mask_storeu_ps(xa_p + x, km, vwxa);
  				_mm512_mask_storeu_ps(aa_p + x, km, vwaa);
  			}
-@@ -318,12 +310,8 @@
+@@ -286,15 +256,7 @@
+ 				if (ref_fill) {
+ 					_mm512_mask_storeu_ps(crw + x, km, vrr);
+ 					_mm512_mask_storeu_ps(ciw + x, km, vri);
+ 				}
+-				if (REFCTF) {
+-					__m512 vctf = _mm512_maskz_loadu_ps(km, ctf_p + x);
+-					vrr = _mm512_mul_ps(vrr, vctf);
+-					vri = _mm512_mul_ps(vri, vctf);
+-				} else {
+-					vrr = _mm512_mul_ps(vrr, v_ps);
+-					vri = _mm512_mul_ps(vri, v_ps);
+-				}
+ 				__m512 vr0 = _mm512_maskz_loadu_ps(km, gr0 + x);
+ 				__m512 vi0 = _mm512_maskz_loadu_ps(km, gi0 + x);
+ 				__m512 vzr = _mm512_sub_ps(_mm512_mul_ps(vr0, v_cy0), _mm512_mul_ps(vi0, v_sy0));
+@@ -318,12 +280,8 @@
  				__m512 vti = _mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir));
  				__m512 vxa = _mm512_add_ps(_mm512_mul_ps(vrr, vtr), _mm512_mul_ps(vri, vti));
  				__m512 vaa = _mm512_add_ps(_mm512_mul_ps(vrr, vrr), _mm512_mul_ps(vri, vri));
@@ -81,20 +116,24 @@
  				_mm512_mask_storeu_ps(xa_p + x, km, vwxa);
  				_mm512_mask_storeu_ps(aa_p + x, km, vwaa);
  			}
-@@ -331,6 +319,46 @@
+@@ -331,6 +289,56 @@
  		pixel += (size_t)xSize;
  	}
  }
++template<bool REFCTF>
 +static __attribute__((noinline)) void tt_wavg_finalize_parts_avx512(
 +	int xSize, int ySize, int maxR, XFLOAT total_sw,
 +	const XFLOAT * RESTRICT g_img_real,
 +	const XFLOAT * RESTRICT g_img_imag,
-+	const XFLOAT * RESTRICT g_wdiff2s_AA,
-+	const XFLOAT * RESTRICT g_wdiff2s_XA,
++	const XFLOAT * RESTRICT g_ctfs,
++	XFLOAT part_scale,
++	XFLOAT * RESTRICT g_wdiff2s_AA,
++	XFLOAT * RESTRICT g_wdiff2s_XA,
 +	XFLOAT * RESTRICT g_wdiff2s_parts)
 +{
 +	const __m512 v_sw = _mm512_set1_ps(total_sw);
 +	const __m512 v_two = _mm512_set1_ps((XFLOAT)2.0);
++	const __m512 v_ps = _mm512_set1_ps(part_scale);
 +	size_t pixel = 0;
 +	for (int iy = 0; iy < ySize; iy++) {
 +		int xstart = 0, xend = xSize;
@@ -107,8 +146,11 @@
 +			__m512 vir = _mm512_loadu_ps(g_img_real + pixel + x);
 +			__m512 vii = _mm512_loadu_ps(g_img_imag + pixel + x);
 +			__m512 vxx = _mm512_add_ps(_mm512_mul_ps(vir, vir), _mm512_mul_ps(vii, vii));
-+			__m512 vaa = _mm512_loadu_ps(g_wdiff2s_AA + pixel + x);
-+			__m512 vxa = _mm512_loadu_ps(g_wdiff2s_XA + pixel + x);
++			__m512 vsc = REFCTF ? _mm512_loadu_ps(g_ctfs + pixel + x) : v_ps;
++			__m512 vaa = _mm512_mul_ps(_mm512_loadu_ps(g_wdiff2s_AA + pixel + x), _mm512_mul_ps(vsc, vsc));
++			__m512 vxa = _mm512_mul_ps(_mm512_loadu_ps(g_wdiff2s_XA + pixel + x), vsc);
++			_mm512_storeu_ps(g_wdiff2s_AA + pixel + x, vaa);
++			_mm512_storeu_ps(g_wdiff2s_XA + pixel + x, vxa);
 +			__m512 vdp = _mm512_add_ps(_mm512_sub_ps(vaa, _mm512_mul_ps(v_two, vxa)), _mm512_mul_ps(v_sw, vxx));
 +			_mm512_storeu_ps(g_wdiff2s_parts + pixel + x, _mm512_add_ps(_mm512_loadu_ps(g_wdiff2s_parts + pixel + x), vdp));
 +		}
@@ -117,8 +159,11 @@
 +			__m512 vir = _mm512_maskz_loadu_ps(km, g_img_real + pixel + x);
 +			__m512 vii = _mm512_maskz_loadu_ps(km, g_img_imag + pixel + x);
 +			__m512 vxx = _mm512_add_ps(_mm512_mul_ps(vir, vir), _mm512_mul_ps(vii, vii));
-+			__m512 vaa = _mm512_maskz_loadu_ps(km, g_wdiff2s_AA + pixel + x);
-+			__m512 vxa = _mm512_maskz_loadu_ps(km, g_wdiff2s_XA + pixel + x);
++			__m512 vsc = REFCTF ? _mm512_maskz_loadu_ps(km, g_ctfs + pixel + x) : v_ps;
++			__m512 vaa = _mm512_mul_ps(_mm512_maskz_loadu_ps(km, g_wdiff2s_AA + pixel + x), _mm512_mul_ps(vsc, vsc));
++			__m512 vxa = _mm512_mul_ps(_mm512_maskz_loadu_ps(km, g_wdiff2s_XA + pixel + x), vsc);
++			_mm512_mask_storeu_ps(g_wdiff2s_AA + pixel + x, km, vaa);
++			_mm512_mask_storeu_ps(g_wdiff2s_XA + pixel + x, km, vxa);
 +			__m512 vdp = _mm512_add_ps(_mm512_sub_ps(vaa, _mm512_mul_ps(v_two, vxa)), _mm512_mul_ps(v_sw, vxx));
 +			_mm512_mask_storeu_ps(g_wdiff2s_parts + pixel + x, km, _mm512_add_ps(_mm512_maskz_loadu_ps(km, g_wdiff2s_parts + pixel + x), vdp));
 +		}
@@ -128,7 +173,7 @@
  #undef TT_WAVG_LERP512
  #pragma GCC pop_options
  #endif
-@@ -399,6 +427,24 @@
+@@ -399,6 +409,24 @@
  		TTProf::count("n_sum_pairs", np);
  	}
  	unsigned long long ref_reads = 0;
@@ -153,7 +198,7 @@
  
  	for(unsigned long bid=0; bid<orientation_num; bid++) {
  		if (!live_orientation[bid])
-@@ -419,13 +465,13 @@
+@@ -419,13 +447,13 @@
  		XFLOAT weight_norm_inverse = (XFLOAT) 1.0 / weight_norm;
  		if (sumsThroughZ()) zrows.orientation(g_weights + bid * trans_num, significant_weight, weight_norm_inverse);
  #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(TT_BP_AVX512) && !defined(ACC_DOUBLE_PRECISION) && defined(PROJECTOR_NO_TEXTURES)
@@ -163,22 +208,24 @@
  			tt_wavg_zrow_avx512<REFCTF>(
  				projector, e0, e1, e3, e4, e6, e7,
  				ref_read, ref_fill, ref_row ? ref_row->v : NULL,
- 				zrows, g_img_real, g_img_imag, g_ctfs,
+-				zrows, g_img_real, g_img_imag, g_ctfs,
 -				g_wdiff2s_parts, g_wdiff2s_AA, g_wdiff2s_XA, part_scale);
-+				tt_xmax_y, g_wdiff2s_AA, g_wdiff2s_XA, part_scale);
++				zrows, g_img_real, g_img_imag,
++				tt_xmax_y, g_wdiff2s_AA, g_wdiff2s_XA);
 +			tt_deferred_sw += (double)zrows.sw;
  			if (ref_fill)
  				AccRefCache::ready(ref_row);
  			ref_reads += ref_read;
-@@ -608,6 +654,13 @@
+@@ -608,6 +636,14 @@
  			AccRefCache::ready(ref_row);
  		ref_reads += ref_read;
  	} // bid
 +#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(TT_BP_AVX512) && !defined(ACC_DOUBLE_PRECISION) && defined(PROJECTOR_NO_TEXTURES)
 +	if (tt_deferred_sw > 0.0) {
-+		tt_wavg_finalize_parts_avx512(
++		tt_wavg_finalize_parts_avx512<REFCTF>(
 +			xSize, ySize, projector.maxR, (XFLOAT)tt_deferred_sw,
-+			g_img_real, g_img_imag, g_wdiff2s_AA, g_wdiff2s_XA, g_wdiff2s_parts);
++			g_img_real, g_img_imag, g_ctfs, part_scale,
++			g_wdiff2s_AA, g_wdiff2s_XA, g_wdiff2s_parts);
 +	}
 +#endif
  	TTProf::count("n_ref_cache_reads", ref_reads);
