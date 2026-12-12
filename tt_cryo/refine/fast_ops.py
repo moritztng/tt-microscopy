@@ -2177,6 +2177,44 @@ int own_window_cut_scatter_c(
     return 0;
 }
 
+void copy_img3_c(const float * __restrict__ xr, const float * __restrict__ xi, const float * __restrict__ w,
+                 float * __restrict__ out_xr, float * __restrict__ out_xi, float * __restrict__ out_w,
+                 int64_t n, float corr_scale) {
+    const int scale_one = (corr_scale == 1.0f);
+    const size_t nbytes = (size_t)n * sizeof(float);
+#pragma omp parallel sections num_threads(3) if(n >= 131072)
+    {
+#pragma omp section
+        {
+            memcpy(out_xr, xr, nbytes);
+        }
+#pragma omp section
+        {
+            memcpy(out_xi, xi, nbytes);
+        }
+#pragma omp section
+        {
+            if (scale_one) {
+                memcpy(out_w, w, nbytes);
+            } else {
+                int64_t j = 0;
+#if defined(__AVX512F__)
+                const __m512 vscale = _mm512_set1_ps(corr_scale);
+                for (; j + 16 <= n; j += 16) {
+                    _mm512_storeu_ps(out_w + j, _mm512_mul_ps(_mm512_loadu_ps(w + j), vscale));
+                }
+#elif defined(__AVX2__)
+                const __m256 vscale8 = _mm256_set1_ps(corr_scale);
+                for (; j + 8 <= n; j += 8) {
+                    _mm256_storeu_ps(out_w + j, _mm256_mul_ps(_mm256_loadu_ps(w + j), vscale8));
+                }
+#endif
+                for (; j < n; j++) out_w[j] = w[j] * corr_scale;
+            }
+        }
+    }
+}
+
 void gather_img3_c(const float * __restrict__ xr, const float * __restrict__ xi, const float * __restrict__ w,
                    const int32_t * __restrict__ keep, float * __restrict__ out_xr, float * __restrict__ out_xi,
                    float * __restrict__ out_w, int N, int src_P, int dst_P, float corr_scale) {
@@ -2187,6 +2225,7 @@ void gather_img3_c(const float * __restrict__ xr, const float * __restrict__ xi,
 #elif defined(__AVX2__)
     const __m256 vscale8 = _mm256_set1_ps(corr_scale);
 #endif
+#pragma omp parallel for schedule(static) num_threads(3) if(N >= 6 && (size_t)N * (size_t)dst_P >= 65536)
     for (int i = 0; i < N; i++) {
         const float * __restrict__ sr = xr + (size_t)i * src_P;
         const float * __restrict__ si = xi + (size_t)i * src_P;
@@ -3624,6 +3663,12 @@ def _load_lib():
             ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ]
         lib.splat_add_cubes_f32_c.restype = None
+        lib.copy_img3_c.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int64, ctypes.c_float,
+        ]
+        lib.copy_img3_c.restype = None
         lib.gather_img3_c.argtypes = [
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
@@ -4206,6 +4251,23 @@ def splat_add_cubes_fast(out, sums, org, shape, init, S: int):
         if a0 < b0 and a1 < b1 and b2 > 0:
             out[z0 + a0:z0 + b0, y0 + a1:y0 + b1, int(x):int(x) + b2] += c[a0:b0, a1:b1, :b2]
     return out
+
+
+def copy_img3_fast(xr, xi, w, out_xr, out_xi, out_w, corr_scale: float = 1.0) -> bool:
+    """Copy contiguous xr, xi, w [N, P] into out_* in parallel with fused corr_scale."""
+    lib = _load_lib()
+    if lib is None:
+        return False
+    if not (xr.flags["C_CONTIGUOUS"] and xi.flags["C_CONTIGUOUS"] and w.flags["C_CONTIGUOUS"]
+            and xr.dtype == np.float32 and xi.dtype == np.float32 and w.dtype == np.float32
+            and out_xr.flags["C_CONTIGUOUS"] and out_xi.flags["C_CONTIGUOUS"] and out_w.flags["C_CONTIGUOUS"]):
+        return False
+    lib.copy_img3_c(
+        xr.ctypes.data, xi.ctypes.data, w.ctypes.data,
+        out_xr.ctypes.data, out_xi.ctypes.data, out_w.ctypes.data,
+        int(xr.size), float(corr_scale),
+    )
+    return True
 
 
 def gather_img3_fast(xr, xi, w, keep_i32, out_xr, out_xi, out_w, corr_scale: float = 1.0) -> bool:
