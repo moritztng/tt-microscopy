@@ -63,6 +63,11 @@ inline uint32_t u64_to_f32_m40(uint32_t lo, uint32_t hi) {
     }
     return ((msb + 87u) << 23) | (mant & 0x7fffffu);
 }
+inline uint32_t u64_to_bf16_m40(uint32_t lo, uint32_t hi) {
+    if ((lo | hi) == 0u) return 0u;
+    const uint32_t f = u64_to_f32_m40(lo, hi);
+    return (f + 0x7fffu + ((f >> 16) & 1u)) >> 16;
+}
 }  // namespace
 
 void kernel_main() {
@@ -88,7 +93,7 @@ void kernel_main() {
     const int32_t ZS = static_cast<int32_t>(get_common_arg_val<uint32_t>(8));
     const int32_t IY = static_cast<int32_t>(get_common_arg_val<uint32_t>(9));
     const int32_t IZ = static_cast<int32_t>(get_common_arg_val<uint32_t>(10));
-    const uint32_t ROW = (FOLD == 3) ? (4 * SP) : (8 * SP);
+    const uint32_t ROW = (FOLD == 3 || FOLD == 5) ? (4 * SP) : (8 * SP);
     const uint32_t stg_l1 = get_write_ptr(cb_stage);
     const uint32_t* stg_p = reinterpret_cast<const uint32_t*>(stg_l1);
     const uint32_t rot_l1 = get_write_ptr(cb_rot);
@@ -102,13 +107,34 @@ void kernel_main() {
     const bool fast_bank =
         (s_tab.get_noc_addr(8) == bank_base[0] + BRICK) && (s_tab.get_noc_addr(15) == bank_base[7] + BRICK);
 
-    const uint32_t* map = nullptr;
-    if constexpr (FOLD == 2 || FOLD == 3) {
+    uint32_t* rle = nullptr;
+    uint32_t n_rle = 0;
+    uint32_t n_mono_shells = 0;
+    bool rle_mono = false;
+    if constexpr (FOLD == 2 || FOLD == 3 || FOLD == 5) {
         const uint32_t ml1 = get_write_ptr(cb_map);
         noc_async_read_page(0, TensorAccessor(m_args, get_common_arg_val<uint32_t>(1), PAGE), ml1);
         noc_async_read_barrier();
         asm volatile("" ::: "memory");
-        map = reinterpret_cast<const uint32_t*>(ml1);
+        uint32_t* map = reinterpret_cast<uint32_t*>(ml1);
+        rle = map;
+        bool mono = true;
+        uint32_t cur = map[0], cnt = 1;
+        for (uint32_t k = 1; k < 1024; ++k) {
+            const uint32_t s = map[k];
+            if (s == cur) {
+                cnt++;
+            } else {
+                if (cur != n_rle) mono = false;
+                rle[n_rle++] = (cur << 16) | cnt;
+                cur = s;
+                cnt = 1;
+            }
+        }
+        if (cur != n_rle && cur != 0u) mono = false;
+        rle[n_rle++] = (cur << 16) | cnt;
+        rle_mono = mono;
+        n_mono_shells = (n_rle > 1 && (rle[n_rle - 1] >> 16) == 0u) ? (n_rle - 1) : n_rle;
     }
     const uint32_t o0 = get_arg_val<uint32_t>(0);
     const uint32_t T = DIRECT ? get_arg_val<uint32_t>(2) : 0;
@@ -118,10 +144,10 @@ void kernel_main() {
     const uint32_t n_runs = get_arg_val<uint32_t>(7);
     const auto so = TensorAccessor(
         o_args, get_common_arg_val<uint32_t>(0),
-        (FOLD == 4) ? 64 * NG : (FOLD == 2 || FOLD == 3) ? ROW : FOLD ? 256 * NG : PAGE);
+        (FOLD == 4) ? 64 * NG : (FOLD == 2 || FOLD == 3 || FOLD == 5) ? ROW : FOLD ? 256 * NG : PAGE);
 
     const auto emit_direct = [&](uint32_t o, uint32_t r_ni, uint32_t ng_r) {
-        if constexpr (FOLD == 2 || FOLD == 3) {
+        if constexpr (FOLD == 2 || FOLD == 3 || FOLD == 5) {
             const uint32_t fl1 = get_write_ptr(cb_fold);
             uint32_t* f = reinterpret_cast<uint32_t*>(fl1);
             for (uint32_t g = 0; g < ng_r; ++g) {
@@ -132,50 +158,133 @@ void kernel_main() {
                     cb_wait_front(cb_out, 1);
                     const uint32_t rd = get_read_ptr(cb_out);
                     asm volatile("" ::: "memory");
-                    const uint32_t* in_t = reinterpret_cast<const uint32_t*>(rd);
+                    const uint32_t* p = reinterpret_cast<const uint32_t*>(rd);
                     uint32_t bad = 0;
-                    uint32_t* a = (FOLD == 3) ? (f + T * SP) : (f + t * 2 * SP);
-                    const uint32_t acc_words = (FOLD == 3) ? (2 * (SP - 3)) : (2 * SP);
-                    for (uint32_t s = 0; s < acc_words; ++s) a[s] = 0;
-                    uint32_t cur_s = map[0] << 1;
-                    uint32_t slo = 0, shi = 0;
-                    for (uint32_t k = 0; k < 1024; ++k) {
-                        const uint32_t s = map[k] << 1;
-                        if (s != cur_s) {
-                            if (slo | shi) {
-                                const uint32_t l = a[cur_s] + slo;
-                                a[cur_s] = l;
-                                a[cur_s + 1] = a[cur_s + 1] + shi + (l < slo ? 1u : 0u);
-                                slo = 0;
-                                shi = 0;
+                    if constexpr (FOLD == 3 || FOLD == 5) {
+                        if (__builtin_expect(rle_mono, 1)) {
+                            uint32_t* out_row = f + t * SP;
+                            uint32_t tot_lo = 0, tot_hi = 0;
+                            uint32_t sh0_lo = 0, sh0_hi = 0;
+                            uint32_t pending_bf16 = 0;
+                            for (uint32_t r = 0; r < n_rle; ++r) {
+                                const uint32_t entry = rle[r];
+                                const uint32_t sh_idx = entry >> 16;
+                                uint32_t cnt = entry & 0xffffu;
+                                uint32_t slo = 0, shi = 0;
+                                do {
+                                    const uint32_t b = *p++;
+                                    if ((b << 1) != 0u) {
+                                        const uint32_t e = b >> 23;
+                                        if (__builtin_expect(e <= 139u, 1)) {
+                                            if (e >= 110u) {
+                                                const uint32_t m = (b & 0x7fffffu) | 0x800000u;
+                                                const uint32_t sh = e - 110u;
+                                                const uint32_t al = m << sh;
+                                                const uint32_t ah = sh > 8u ? (m >> (32u - sh)) : 0u;
+                                                slo += al;
+                                                shi += ah + (slo < al ? 1u : 0u);
+                                            } else if (e > 86u) {
+                                                const uint32_t m = (b & 0x7fffffu) | 0x800000u;
+                                                const uint32_t al = m >> (110u - e);
+                                                slo += al;
+                                                shi += (slo < al ? 1u : 0u);
+                                            }
+                                        } else {
+                                            bad = 1;
+                                        }
+                                    }
+                                } while (--cnt);
+                                if (r > 0u && sh_idx == 0u) {
+                                    if (slo | shi) {
+                                        tot_lo += slo;
+                                        tot_hi += shi + (tot_lo < slo ? 1u : 0u);
+                                        sh0_lo += slo;
+                                        sh0_hi += shi + (sh0_lo < slo ? 1u : 0u);
+                                        if constexpr (FOLD == 3) {
+                                            out_row[0] = u64_to_f32_m40(sh0_lo, sh0_hi);
+                                        } else {
+                                            const uint32_t b16 = u64_to_bf16_m40(sh0_lo, sh0_hi);
+                                            if (n_mono_shells == 1u) {
+                                                pending_bf16 = b16;
+                                            } else {
+                                                out_row[0] = (out_row[0] & 0xffff0000u) | b16;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    tot_lo += slo;
+                                    tot_hi += shi + (tot_lo < slo ? 1u : 0u);
+                                    if (sh_idx == 0u) {
+                                        sh0_lo = slo;
+                                        sh0_hi = shi;
+                                    }
+                                    if constexpr (FOLD == 3) {
+                                        out_row[sh_idx] = u64_to_f32_m40(slo, shi);
+                                    } else {
+                                        const uint32_t b16 = u64_to_bf16_m40(slo, shi);
+                                        if ((sh_idx & 1u) == 0u) {
+                                            pending_bf16 = b16;
+                                        } else {
+                                            out_row[sh_idx >> 1] = pending_bf16 | (b16 << 16);
+                                        }
+                                    }
+                                }
                             }
-                            cur_s = s;
-                        }
-                        const uint32_t b = in_t[k];
-                        if ((b << 1) == 0) continue;
-                        const uint32_t e = b >> 23;
-                        if (e > 139) {
-                            bad = 1;
+                            if constexpr (FOLD == 3) {
+                                for (uint32_t s = n_mono_shells; s < SP - 3u; ++s) out_row[s] = 0u;
+                            } else {
+                                uint32_t w_end = n_mono_shells >> 1;
+                                if (n_mono_shells & 1u) {
+                                    out_row[w_end++] = pending_bf16;
+                                }
+                                for (uint32_t w = w_end; w < SP - 3u; ++w) out_row[w] = 0u;
+                            }
+                            out_row[SP - 3] = tot_lo;
+                            out_row[SP - 2] = tot_hi;
+                            out_row[SP - 1] = bad;
+                            asm volatile("" ::: "memory");
+                            noc_async_write_page(u * T + t, so, fl1 + t * ROW);
+                            cb_pop_front(cb_out, 1);
                             continue;
                         }
-                        const uint32_t m = (b & 0x7fffffu) | 0x800000u;
-                        uint32_t al, ah = 0;
-                        if (e >= 110) {
-                            const uint32_t sh = e - 110;
-                            al = m << sh;
-                            ah = sh > 8 ? m >> (32 - sh) : 0;
-                        } else if (e > 86) {
-                            al = m >> (110 - e);
-                        } else {
-                            continue;
-                        }
-                        slo += al;
-                        shi += ah + (slo < al ? 1u : 0u);
                     }
-                    if (slo | shi) {
-                        const uint32_t l = a[cur_s] + slo;
-                        a[cur_s] = l;
-                        a[cur_s + 1] = a[cur_s + 1] + shi + (l < slo ? 1u : 0u);
+                    uint32_t* a = (FOLD == 3 || FOLD == 5) ? (f + T * SP) : (f + t * 2 * SP);
+                    const uint32_t n_sh_max = (FOLD == 5) ? (2u * (SP - 3u)) : (FOLD == 3) ? (SP - 3u) : SP;
+                    const uint32_t acc_words = 2u * n_sh_max;
+                    for (uint32_t s = 0; s < acc_words; ++s) a[s] = 0;
+                    for (uint32_t r = 0; r < n_rle; ++r) {
+                        const uint32_t entry = rle[r];
+                        const uint32_t cur_s = (entry >> 16) << 1;
+                        uint32_t cnt = entry & 0xffffu;
+                        uint32_t slo = 0, shi = 0;
+                        do {
+                            const uint32_t b = *p++;
+                            if ((b << 1) != 0u) {
+                                const uint32_t e = b >> 23;
+                                if (__builtin_expect(e <= 139u, 1)) {
+                                    if (e >= 110u) {
+                                        const uint32_t m = (b & 0x7fffffu) | 0x800000u;
+                                        const uint32_t sh = e - 110u;
+                                        const uint32_t al = m << sh;
+                                        const uint32_t ah = sh > 8u ? (m >> (32u - sh)) : 0u;
+                                        slo += al;
+                                        shi += ah + (slo < al ? 1u : 0u);
+                                    } else if (e > 86u) {
+                                        const uint32_t m = (b & 0x7fffffu) | 0x800000u;
+                                        const uint32_t al = m >> (110u - e);
+                                        slo += al;
+                                        shi += (slo < al ? 1u : 0u);
+                                    }
+                                } else {
+                                    bad = 1;
+                                }
+                            }
+                        } while (--cnt);
+                        if (slo | shi) {
+                            const uint32_t l = a[cur_s] + slo;
+                            a[cur_s] = l;
+                            a[cur_s + 1] = a[cur_s + 1] + shi + (l < slo ? 1u : 0u);
+                        }
                     }
                     if constexpr (FOLD == 3) {
                         uint32_t* out_row = f + t * SP;
@@ -186,6 +295,26 @@ void kernel_main() {
                             tot_lo += lo;
                             tot_hi += hi + (tot_lo < lo ? 1u : 0u);
                             out_row[s] = u64_to_f32_m40(lo, hi);
+                        }
+                        out_row[SP - 3] = tot_lo;
+                        out_row[SP - 2] = tot_hi;
+                        out_row[SP - 1] = bad;
+                    } else if constexpr (FOLD == 5) {
+                        uint32_t* out_row = f + t * SP;
+                        uint32_t tot_lo = 0, tot_hi = 0;
+                        const uint32_t n_pairs = SP - 3;
+                        for (uint32_t pr = 0; pr < n_pairs; ++pr) {
+                            const uint32_t s0 = 2 * pr;
+                            const uint32_t lo0 = a[2 * s0], hi0 = a[2 * s0 + 1];
+                            tot_lo += lo0;
+                            tot_hi += hi0 + (tot_lo < lo0 ? 1u : 0u);
+                            const uint32_t b0 = u64_to_bf16_m40(lo0, hi0);
+                            const uint32_t s1 = s0 + 1;
+                            const uint32_t lo1 = a[2 * s1], hi1 = a[2 * s1 + 1];
+                            tot_lo += lo1;
+                            tot_hi += hi1 + (tot_lo < lo1 ? 1u : 0u);
+                            const uint32_t b1 = u64_to_bf16_m40(lo1, hi1);
+                            out_row[pr] = b0 | (b1 << 16);
                         }
                         out_row[SP - 3] = tot_lo;
                         out_row[SP - 2] = tot_hi;

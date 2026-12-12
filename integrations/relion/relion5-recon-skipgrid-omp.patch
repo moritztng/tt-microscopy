@@ -1,7 +1,7 @@
 diff --git a/src/backprojector.cpp b/src/backprojector.cpp
 --- a/src/backprojector.cpp
 +++ b/src/backprojector.cpp
-@@ -1705,32 +1705,53 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
+@@ -1705,30 +1705,52 @@ void BackProjector::reconstruct(MultidimArray<RFLOAT> &vol_out,
  	if (skip_gridding || max_iter_preweight <= 0)
  	{
  		RCTIC(ReconTimer,ReconS_3);

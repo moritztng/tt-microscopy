@@ -1,7 +1,7 @@
 diff --git a/src/fftw.cpp b/src/fftw.cpp
 --- a/src/fftw.cpp
 +++ b/src/fftw.cpp
-@@ -249,17 +249,19 @@ void FourierTransformer::setReal(MultidimArray<RFLOAT> &input, bool force_new_pl
+@@ -249,18 +249,21 @@ void FourierTransformer::setReal(MultidimArray<RFLOAT> &input, bool force_new_pl
  			{
  				FFTW_(complex) *fourier = (FFTW_(complex)*) MULTIDIM_ARRAY(fFourier);
  				RFLOAT *real = MULTIDIM_ARRAY(*fReal);
