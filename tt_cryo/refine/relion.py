@@ -470,19 +470,13 @@ class _Server:
                         buf[o:o + img_sz] *= corr_scale
                     o += img_sz
             else:
-                from tt_cryo.refine import fast_ops
-                if fast_ops.copy_img3_fast(xr, xi, w,
-                                           buf[o:o + img_sz], buf[o + img_sz:o + 2 * img_sz],
-                                           buf[o + 2 * img_sz:o + 3 * img_sz], corr_scale):
-                    o += 3 * img_sz
+                buf[o:o + img_sz] = xr.reshape(-1); o += img_sz
+                buf[o:o + img_sz] = xi.reshape(-1); o += img_sz
+                if corr_scale != 1.0:
+                    np.multiply(w.reshape(-1), corr_scale, out=buf[o:o + img_sz])
                 else:
-                    buf[o:o + img_sz] = xr.reshape(-1); o += img_sz
-                    buf[o:o + img_sz] = xi.reshape(-1); o += img_sz
-                    if corr_scale != 1.0:
-                        np.multiply(w.reshape(-1), corr_scale, out=buf[o:o + img_sz])
-                    else:
-                        buf[o:o + img_sz] = w.reshape(-1)
-                    o += img_sz
+                    buf[o:o + img_sz] = w.reshape(-1)
+                o += img_sz
             for a in tail_parts:
                 buf[o:o + a.size] = a.reshape(-1)
                 o += a.size
