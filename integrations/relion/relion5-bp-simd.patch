@@ -9,7 +9,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 
 --- a/src/acc/cpu/cpu_kernels/BP.h
 +++ b/src/acc/cpu/cpu_kernels/BP.h
-@@ -9,6 +9,264 @@
+@@ -9,6 +9,303 @@
  #include "src/acc/acc_backprojector.h"
  #include "src/acc/cpu/cpu_kernels/helper.h"
  
@@ -273,12 +273,48 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +		pixel += (size_t)img_x;
 +	}
 +}
++template <bool CTF_PREMULTIPLIED>
++static __attribute__((noinline)) void tt_bp_premul_avx512(
++	int img_x, int img_y, const int *xmax_y, XFLOAT weight_norm_inverse,
++	const XFLOAT * __restrict__ g_ctfs, const XFLOAT * __restrict__ g_Minvsigma2s,
++	const XFLOAT * __restrict__ g_img_real, const XFLOAT * __restrict__ g_img_imag,
++	XFLOAT * __restrict__ inv_ctf_tab, XFLOAT * __restrict__ ir_inv_tab, XFLOAT * __restrict__ ii_inv_tab)
++{
++	const __m512 v_wni = _mm512_set1_ps(weight_norm_inverse);
++	for (int iy = 0; iy < img_y; iy++) {
++		const size_t pix = (size_t)iy * img_x;
++		const int xm = xmax_y[iy];
++		const int xm16 = xm & ~15;
++		int x = 0;
++		for (; x < xm16; x += 16) {
++			__m512 vctf = _mm512_loadu_ps(g_ctfs + pix + x);
++			__m512 vminv = _mm512_loadu_ps(g_Minvsigma2s + pix + x);
++			__m512 vinv = CTF_PREMULTIPLIED
++				? _mm512_mul_ps(v_wni, vminv)
++				: _mm512_mul_ps(_mm512_mul_ps(v_wni, vctf), vminv);
++			_mm512_storeu_ps(inv_ctf_tab + pix + x, _mm512_mul_ps(vinv, vctf));
++			_mm512_storeu_ps(ir_inv_tab + pix + x, _mm512_mul_ps(_mm512_loadu_ps(g_img_real + pix + x), vinv));
++			_mm512_storeu_ps(ii_inv_tab + pix + x, _mm512_mul_ps(_mm512_loadu_ps(g_img_imag + pix + x), vinv));
++		}
++		if (x < xm) {
++			const __mmask16 km = (uint16_t)((1u << (xm - x)) - 1u);
++			__m512 vctf = _mm512_maskz_loadu_ps(km, g_ctfs + pix + x);
++			__m512 vminv = _mm512_maskz_loadu_ps(km, g_Minvsigma2s + pix + x);
++			__m512 vinv = CTF_PREMULTIPLIED
++				? _mm512_mul_ps(v_wni, vminv)
++				: _mm512_mul_ps(_mm512_mul_ps(v_wni, vctf), vminv);
++			_mm512_mask_storeu_ps(inv_ctf_tab + pix + x, km, _mm512_mul_ps(vinv, vctf));
++			_mm512_mask_storeu_ps(ir_inv_tab + pix + x, km, _mm512_mul_ps(_mm512_maskz_loadu_ps(km, g_img_real + pix + x), vinv));
++			_mm512_mask_storeu_ps(ii_inv_tab + pix + x, km, _mm512_mul_ps(_mm512_maskz_loadu_ps(km, g_img_imag + pix + x), vinv));
++		}
++	}
++}
 +#pragma GCC pop_options
 +#endif
  namespace CpuKernels
  {
  template < bool CTF_PREMULTIPLIED >
-@@ -569,6 +693,42 @@
+@@ -569,6 +732,24 @@
  	alignas(MEM_ALIGN) XFLOAT real[img_x], imag[img_x], Fweight[img_x];
  	const size_t img_xy = (size_t)img_x * (size_t)img_y;
  	std::vector<XFLOAT> acc;
@@ -296,32 +332,13 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +			ir_inv_tab.resize(img_xy);
 +			ii_inv_tab.resize(img_xy);
 +		}
-+		for (int iy = 0; iy < img_y; iy++) {
-+			const size_t pix = (size_t)iy * img_x;
-+			const int xm = xmax_y[iy];
-+			if (CTF_PREMULTIPLIED) {
-+				for (int x = 0; x < xm; x++) {
-+					const XFLOAT inv = weight_norm_inverse * g_Minvsigma2s[pix + x];
-+					inv_ctf_tab[pix + x] = inv * g_ctfs[pix + x];
-+					ir_inv_tab[pix + x] = g_img_real[pix + x] * inv;
-+					ii_inv_tab[pix + x] = g_img_imag[pix + x] * inv;
-+				}
-+			} else {
-+				for (int x = 0; x < xm; x++) {
-+					const XFLOAT ctf = g_ctfs[pix + x];
-+					const XFLOAT inv = weight_norm_inverse * ctf * g_Minvsigma2s[pix + x];
-+					inv_ctf_tab[pix + x] = inv * ctf;
-+					ir_inv_tab[pix + x] = g_img_real[pix + x] * inv;
-+					ii_inv_tab[pix + x] = g_img_imag[pix + x] * inv;
-+				}
-+			}
-+		}
++		tt_bp_premul_avx512<CTF_PREMULTIPLIED>(img_x, img_y, xmax_y, weight_norm_inverse, g_ctfs, g_Minvsigma2s, g_img_real, g_img_imag, inv_ctf_tab.data(), ir_inv_tab.data(), ii_inv_tab.data());
 +	}
 +#endif
  
  	for (unsigned long img=0; img<imageCount; img++) {
  		if (!live_image[img])
-@@ -579,7 +739,13 @@
+@@ -579,7 +760,13 @@
  
  		AccOrientRows::Row *row = shared ? shared->row(s_eulers, img_x, img_y) : NULL;
  		if (row) acc.assign(3 * img_xy, (XFLOAT) 0.0);
