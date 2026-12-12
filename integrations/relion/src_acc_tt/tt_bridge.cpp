@@ -1573,6 +1573,7 @@ bool wavg_pixel_pass_avx512(
 	const __m512d vzero = _mm512_setzero_pd();
 	const __m512d veps = _mm512_set1_pd(1e-8);
 	const __m512d vtwo = _mm512_set1_pd(2.0);
+	const __m512d vtol = _mm512_set1_pd(2e-5);
 	const __m512d vg_const = _mm512_set1_pd(g_const);
 	const __m256i vSm1 = _mm256_set1_epi32((int)S - 1);
 	const __m256i vzero32 = _mm256_setzero_si256();
@@ -1582,11 +1583,29 @@ bool wavg_pixel_pass_avx512(
 	__m512d vmax_err_re = _mm512_set1_pd(max_err_re);
 	__m512d vmax_err_im = _mm512_set1_pd(max_err_im);
 
+	// 4-stripe shell accumulation breaks serial fp64 RMW chains when adjacent pixels hit the same shell.
+	double x2_stk[4][256];
+	std::vector<double> x2_heap;
+	double *x2_0, *x2_1, *x2_2, *x2_3;
+	if (S <= 256) {
+		x2_0 = x2_stk[0]; x2_1 = x2_stk[1]; x2_2 = x2_stk[2]; x2_3 = x2_stk[3];
+		std::memset(x2_0, 0, (size_t)S * sizeof(double));
+		std::memset(x2_1, 0, (size_t)S * sizeof(double));
+		std::memset(x2_2, 0, (size_t)S * sizeof(double));
+		std::memset(x2_3, 0, (size_t)S * sizeof(double));
+	} else {
+		x2_heap.assign((size_t)(4 * S), 0.0);
+		x2_0 = x2_heap.data();
+		x2_1 = x2_0 + S;
+		x2_2 = x2_1 + S;
+		x2_3 = x2_2 + S;
+	}
+
 	long p = 1;
 	for (; p + 8 <= P; p += 8) {
 		__m256i vs = _mm256_loadu_si256((const __m256i *)(ires + p));
 		__m256i vge = _mm256_cmpgt_epi32(vs, vSm1);
-		if (!_mm256_testz_si256(vge, vge)) return false;
+		if (__builtin_expect(!_mm256_testz_si256(vge, vge), 0)) return false;
 		__m256i vneg = _mm256_cmpgt_epi32(vzero32, vs);
 		int neg_bits = _mm256_movemask_ps(_mm256_castsi256_ps(vneg));
 		__mmask8 valid_m = (unsigned char)(~neg_bits);
@@ -1600,8 +1619,62 @@ bool wavg_pixel_pass_avx512(
 
 		__m512d vagp = _mm512_abs_pd(vgp);
 		__mmask8 live_m = _mm512_mask_cmp_pd_mask(valid_m, vagp, veps, _CMP_GT_OQ);
-		__mmask8 dead_m = valid_m & (~live_m);
 
+		if (__builtin_expect(live_m == 0xFF, 1)) {
+			if (__builtin_expect(_mm512_cmp_pd_mask(vcp, vzero, _CMP_LE_OQ) != 0, 0)) return false;
+			vmax_re = _mm512_max_pd(vmax_re, _mm512_abs_pd(vrep));
+			vmax_im = _mm512_max_pd(vmax_im, _mm512_abs_pd(vimp));
+			__m512d vkir = _mm512_cvtps_pd(_mm256_loadu_ps(kf_ir + p));
+			__m512d vkii = _mm512_cvtps_pd(_mm256_loadu_ps(kf_ii + p));
+			vmax_err_re = _mm512_max_pd(vmax_err_re, _mm512_abs_pd(_mm512_fmsub_pd(vkir, vgp, vrep)));
+			vmax_err_im = _mm512_max_pd(vmax_err_im, _mm512_abs_pd(_mm512_fmsub_pd(vkii, vgp, vimp)));
+
+			__m512d vtwo_gp2 = _mm512_mul_pd(vtwo, _mm512_mul_pd(vgp, vgp));
+			alignas(64) double x2_arr[8];
+			_mm512_store_pd(x2_arr, vx2);
+
+			const int s0 = ires[p + 0], s1 = ires[p + 1], s2 = ires[p + 2], s3 = ires[p + 3];
+			const int s4 = ires[p + 4], s5 = ires[p + 5], s6 = ires[p + 6], s7 = ires[p + 7];
+
+			x2_0[s0] += x2_arr[0];
+			x2_1[s1] += x2_arr[1];
+			x2_2[s2] += x2_arr[2];
+			x2_3[s3] += x2_arr[3];
+			x2_0[s4] += x2_arr[4];
+			x2_1[s5] += x2_arr[5];
+			x2_2[s6] += x2_arr[6];
+			x2_3[s7] += x2_arr[7];
+
+			const int need_init = (second_p[s0] | second_p[s1] | second_p[s2] | second_p[s3] |
+			                       second_p[s4] | second_p[s5] | second_p[s6] | second_p[s7]);
+			const int all_cnt   = (cnt_p[s0] & cnt_p[s1] & cnt_p[s2] & cnt_p[s3] &
+			                       cnt_p[s4] & cnt_p[s5] & cnt_p[s6] & cnt_p[s7]);
+			if (__builtin_expect(need_init >= 0 && all_cnt != 0, 1)) {
+				alignas(64) double hp[8] = {
+					half_p[s0], half_p[s1], half_p[s2], half_p[s3],
+					half_p[s4], half_p[s5], half_p[s6], half_p[s7]
+				};
+				__m512d vhp = _mm512_load_pd(hp);
+				__m512d vdiff = _mm512_abs_pd(_mm512_fnmadd_pd(vhp, vtwo_gp2, vcp));
+				if (__builtin_expect(_mm512_cmp_pd_mask(vdiff, _mm512_mul_pd(vtol, vcp), _CMP_GT_OQ) != 0, 0))
+					return false;
+			} else {
+				alignas(64) double cp_arr[8], tgp2_arr[8];
+				_mm512_store_pd(cp_arr, vcp);
+				_mm512_store_pd(tgp2_arr, vtwo_gp2);
+				const int sa[8] = {s0, s1, s2, s3, s4, s5, s6, s7};
+				for (int k = 0; k < 8; k++) {
+					const int s = sa[k];
+					if (first_p[s] < 0) first_p[s] = (int)(p + k);
+					else if (second_p[s] < 0) second_p[s] = (int)(p + k);
+					if (cnt_p[s] == 0) { half_p[s] = cp_arr[k] / tgp2_arr[k]; cnt_p[s] = 1; }
+					else if (std::fabs(cp_arr[k] - half_p[s] * tgp2_arr[k]) > 2e-5 * cp_arr[k]) return false;
+				}
+			}
+			continue;
+		}
+
+		__mmask8 dead_m = valid_m & (~live_m);
 		if (live_m) {
 			if (_mm512_mask_cmp_pd_mask(live_m, vcp, vzero, _CMP_LE_OQ)) return false;
 			vmax_re = _mm512_mask_max_pd(vmax_re, live_m, vmax_re, _mm512_abs_pd(vrep));
@@ -1630,7 +1703,7 @@ bool wavg_pixel_pass_avx512(
 			const int s = ires[p + k];
 			if (first_p[s] < 0) first_p[s] = (int)(p + k);
 			else if (second_p[s] < 0) second_p[s] = (int)(p + k);
-			x2_sh_p[s] += x2_arr[k];
+			x2_0[s] += x2_arr[k];
 			if ((live_m >> k) & 1) {
 				if (cnt_p[s] == 0) { half_p[s] = cp_arr[k] / tgp2_arr[k]; cnt_p[s] = 1; }
 				else if (std::fabs(cp_arr[k] - half_p[s] * tgp2_arr[k]) > 2e-5 * cp_arr[k]) return false;
@@ -1639,6 +1712,8 @@ bool wavg_pixel_pass_avx512(
 			}
 		}
 	}
+	for (long s = 0; s < S; s++)
+		x2_sh_p[s] += (x2_0[s] + x2_1[s]) + (x2_2[s] + x2_3[s]);
 	max_re = _mm512_reduce_max_pd(vmax_re);
 	max_im = _mm512_reduce_max_pd(vmax_im);
 	max_err_re = _mm512_reduce_max_pd(vmax_err_re);
