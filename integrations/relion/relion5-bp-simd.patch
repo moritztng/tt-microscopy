@@ -89,8 +89,8 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +static __attribute__((noinline)) void tt_bp_zrow_splat_avx512(
 +	const CpuKernels::ZRows &zrows, const XFLOAT *s_eulers,
 +	int img_x, int img_y, int img_y_half, const int *xmax_y,
-+	const XFLOAT * __restrict__ inv_tab, const XFLOAT * __restrict__ g_ctfs,
-+	const XFLOAT * __restrict__ g_img_real, const XFLOAT * __restrict__ g_img_imag,
++	const XFLOAT * __restrict__ inv_ctf_tab,
++	const XFLOAT * __restrict__ ir_inv_tab, const XFLOAT * __restrict__ ii_inv_tab,
 +	int max_r2_vol, XFLOAT padding_factor,
 +	AccSplatLog::Lists *defer, AccBackprojector *bp_defer)
 +{
@@ -102,13 +102,18 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +	const __m512 v_zero = _mm512_setzero_ps();
 +	const __m512i v_sgn = _mm512_set1_epi32((int)0x80000000u);
 +	const __m512i v_prev_idx = _mm512_setr_epi32(0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14);
-+	const __m512 v_pf = _mm512_set1_ps(padding_factor);
 +	const __m512 v_maxr2 = _mm512_set1_ps((XFLOAT)max_r2_vol);
 +	const __m512i v_initz = _mm512_set1_epi32(defer->init_z);
 +	const __m512 v_sw = _mm512_set1_ps(zrows.sw);
-+	const __m512 v_s0 = _mm512_set1_ps(s_eulers[0]);
-+	const __m512 v_s3 = _mm512_set1_ps(s_eulers[3]);
-+	const __m512 v_s6 = _mm512_set1_ps(s_eulers[6]);
++	const XFLOAT s0p = s_eulers[0] * padding_factor;
++	const XFLOAT s1p = s_eulers[1] * padding_factor;
++	const XFLOAT s3p = s_eulers[3] * padding_factor;
++	const XFLOAT s4p = s_eulers[4] * padding_factor;
++	const XFLOAT s6p = s_eulers[6] * padding_factor;
++	const XFLOAT s7p = s_eulers[7] * padding_factor;
++	const __m512 v_s0 = _mm512_set1_ps(s0p);
++	const __m512 v_s3 = _mm512_set1_ps(s3p);
++	const __m512 v_s6 = _mm512_set1_ps(s6p);
 +	const int nx = zrows.n, ny = zrows.ny;
 +	constexpr size_t MAX_STACK = 64;
 +	const XFLOAT *gr_ptrs_s[MAX_STACK], *gi_ptrs_s[MAX_STACK];
@@ -144,9 +149,9 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +		const int xmax = xmax_y[iy];
 +		if (xmax <= 0) { pixel += (size_t)img_x; continue; }
 +		const int ay = y < 0 ? -y : y;
-+		const __m512 v_s1y = _mm512_set1_ps(s_eulers[1] * y);
-+		const __m512 v_s4y = _mm512_set1_ps(s_eulers[4] * y);
-+		const __m512 v_s7y = _mm512_set1_ps(s_eulers[7] * y);
++		const __m512 v_s1y = _mm512_set1_ps(s1p * y);
++		const __m512 v_s4y = _mm512_set1_ps(s4p * y);
++		const __m512 v_s7y = _mm512_set1_ps(s7p * y);
 +		const __m512 v_cy0 = _mm512_set1_ps(cy_tabs[0][ay]);
 +		const __m512 v_sy0 = _mm512_set1_ps(y < 0 ? -sy_tabs[0][ay] : sy_tabs[0][ay]);
 +		for (size_t k = 1; k < nlive; k++) {
@@ -154,23 +159,20 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +			syk[k] = y < 0 ? -sy_tabs[k][ay] : sy_tabs[k][ay];
 +		}
 +		AccSplatLog::List *sl = defer->slab.data();
-+		const XFLOAT *inv_row = inv_tab + pixel;
-+		const XFLOAT *ctf_row = g_ctfs + pixel;
-+		const XFLOAT *ir_row = g_img_real + pixel;
-+		const XFLOAT *ii_row = g_img_imag + pixel;
++		const XFLOAT *ic_row = inv_ctf_tab + pixel;
++		const XFLOAT *ir_row = ir_inv_tab + pixel;
++		const XFLOAT *ii_row = ii_inv_tab + pixel;
 +		size_t row_added = 0;
 +		const int xmax16 = xmax & ~15;
 +		__m512 vx = v_idx0;
 +		for (int x = 0; x < xmax16; x += 16, vx = _mm512_add_ps(vx, v_16)) {
-+			__m512 vxp = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(v_s0, vx), v_s1y), v_pf);
-+			__m512 vyp = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(v_s3, vx), v_s4y), v_pf);
-+			__m512 vzp = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(v_s6, vx), v_s7y), v_pf);
++			__m512 vxp = _mm512_add_ps(_mm512_mul_ps(v_s0, vx), v_s1y);
++			__m512 vyp = _mm512_add_ps(_mm512_mul_ps(v_s3, vx), v_s4y);
++			__m512 vzp = _mm512_add_ps(_mm512_mul_ps(v_s6, vx), v_s7y);
 +			__m512 vr2 = _mm512_add_ps(_mm512_add_ps(_mm512_mul_ps(vxp, vxp), _mm512_mul_ps(vyp, vyp)), _mm512_mul_ps(vzp, vzp));
 +			__mmask16 in_sphere = _mm512_cmp_ps_mask(vr2, v_maxr2, _CMP_LE_OQ);
 +			if (!in_sphere) continue;
-+			__m512 vinv = _mm512_loadu_ps(inv_row + x);
-+			__m512 vctf = _mm512_loadu_ps(ctf_row + x);
-+			__m512 vfw = _mm512_mul_ps(_mm512_mul_ps(v_sw, vinv), vctf);
++			__m512 vfw = _mm512_mul_ps(v_sw, _mm512_loadu_ps(ic_row + x));
 +			__mmask16 live = _mm512_kand(in_sphere, _mm512_cmp_ps_mask(vfw, v_zero, _CMP_GT_OQ));
 +			if (!live) continue;
 +			__m512 vr = _mm512_loadu_ps(gr0 + x);
@@ -189,8 +191,8 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +			}
 +			__m512 vir = _mm512_loadu_ps(ir_row + x);
 +			__m512 vii = _mm512_loadu_ps(ii_row + x);
-+			__m512 vreal = _mm512_mul_ps(_mm512_sub_ps(_mm512_mul_ps(vzr, vir), _mm512_mul_ps(vzi, vii)), vinv);
-+			__m512 vimag = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir)), vinv);
++			__m512 vreal = _mm512_sub_ps(_mm512_mul_ps(vzr, vir), _mm512_mul_ps(vzi, vii));
++			__m512 vimag = _mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir));
 +			__mmask16 neg = _mm512_cmp_ps_mask(vxp, v_zero, _CMP_LT_OQ);
 +			vxp = _mm512_castsi512_ps(_mm512_mask_xor_epi32(_mm512_castps_si512(vxp), neg, _mm512_castps_si512(vxp), v_sgn));
 +			vyp = _mm512_castsi512_ps(_mm512_mask_xor_epi32(_mm512_castps_si512(vyp), neg, _mm512_castps_si512(vyp), v_sgn));
@@ -238,15 +240,13 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +			const int x = xmax16;
 +			const int rem = xmax - x;
 +			const __mmask16 km = (uint16_t)((1u << rem) - 1u);
-+			__m512 vxp = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(v_s0, vx), v_s1y), v_pf);
-+			__m512 vyp = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(v_s3, vx), v_s4y), v_pf);
-+			__m512 vzp = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(v_s6, vx), v_s7y), v_pf);
++			__m512 vxp = _mm512_add_ps(_mm512_mul_ps(v_s0, vx), v_s1y);
++			__m512 vyp = _mm512_add_ps(_mm512_mul_ps(v_s3, vx), v_s4y);
++			__m512 vzp = _mm512_add_ps(_mm512_mul_ps(v_s6, vx), v_s7y);
 +			__m512 vr2 = _mm512_add_ps(_mm512_add_ps(_mm512_mul_ps(vxp, vxp), _mm512_mul_ps(vyp, vyp)), _mm512_mul_ps(vzp, vzp));
 +			__mmask16 in_sphere = _mm512_kand(km, _mm512_cmp_ps_mask(vr2, v_maxr2, _CMP_LE_OQ));
 +			if (in_sphere) {
-+				__m512 vinv = _mm512_maskz_loadu_ps(km, inv_row + x);
-+				__m512 vctf = _mm512_maskz_loadu_ps(km, ctf_row + x);
-+				__m512 vfw = _mm512_mul_ps(_mm512_mul_ps(v_sw, vinv), vctf);
++				__m512 vfw = _mm512_mul_ps(v_sw, _mm512_maskz_loadu_ps(km, ic_row + x));
 +				__mmask16 live = _mm512_kand(in_sphere, _mm512_cmp_ps_mask(vfw, v_zero, _CMP_GT_OQ));
 +				if (live) {
 +					__m512 vr = _mm512_maskz_loadu_ps(km, gr0 + x);
@@ -263,8 +263,8 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +					}
 +					__m512 vir = _mm512_maskz_loadu_ps(km, ir_row + x);
 +					__m512 vii = _mm512_maskz_loadu_ps(km, ii_row + x);
-+					__m512 vreal = _mm512_mul_ps(_mm512_sub_ps(_mm512_mul_ps(vzr, vir), _mm512_mul_ps(vzi, vii)), vinv);
-+					__m512 vimag = _mm512_mul_ps(_mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir)), vinv);
++					__m512 vreal = _mm512_sub_ps(_mm512_mul_ps(vzr, vir), _mm512_mul_ps(vzi, vii));
++					__m512 vimag = _mm512_add_ps(_mm512_mul_ps(vzr, vii), _mm512_mul_ps(vzi, vir));
 +					__mmask16 neg = _mm512_cmp_ps_mask(vxp, v_zero, _CMP_LT_OQ);
 +					vxp = _mm512_castsi512_ps(_mm512_mask_xor_epi32(_mm512_castps_si512(vxp), neg, _mm512_castps_si512(vxp), v_sgn));
 +					vyp = _mm512_castsi512_ps(_mm512_mask_xor_epi32(_mm512_castps_si512(vyp), neg, _mm512_castps_si512(vyp), v_sgn));
@@ -298,7 +298,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
  namespace CpuKernels
  {
  template < bool CTF_PREMULTIPLIED >
-@@ -569,6 +693,27 @@
+@@ -569,6 +693,42 @@
  	alignas(MEM_ALIGN) XFLOAT real[img_x], imag[img_x], Fweight[img_x];
  	const size_t img_xy = (size_t)img_x * (size_t)img_y;
  	std::vector<XFLOAT> acc;
@@ -309,16 +309,31 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +	}
 +	const bool use_z = CpuKernels::sumsThroughZ();
 +#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(TT_BP_AVX512) && !defined(ACC_DOUBLE_PRECISION)
-+	thread_local std::vector<XFLOAT> inv_tab;
++	thread_local std::vector<XFLOAT> inv_ctf_tab, ir_inv_tab, ii_inv_tab;
 +	if (use_z && defer) {
-+		if (inv_tab.size() < img_xy) inv_tab.resize(img_xy);
++		if (inv_ctf_tab.size() < img_xy) {
++			inv_ctf_tab.resize(img_xy);
++			ir_inv_tab.resize(img_xy);
++			ii_inv_tab.resize(img_xy);
++		}
 +		for (int iy = 0; iy < img_y; iy++) {
 +			const size_t pix = (size_t)iy * img_x;
 +			const int xm = xmax_y[iy];
 +			if (CTF_PREMULTIPLIED) {
-+				for (int x = 0; x < xm; x++) inv_tab[pix + x] = weight_norm_inverse * g_Minvsigma2s[pix + x];
++				for (int x = 0; x < xm; x++) {
++					const XFLOAT inv = weight_norm_inverse * g_Minvsigma2s[pix + x];
++					inv_ctf_tab[pix + x] = inv * g_ctfs[pix + x];
++					ir_inv_tab[pix + x] = g_img_real[pix + x] * inv;
++					ii_inv_tab[pix + x] = g_img_imag[pix + x] * inv;
++				}
 +			} else {
-+				for (int x = 0; x < xm; x++) inv_tab[pix + x] = weight_norm_inverse * g_ctfs[pix + x] * g_Minvsigma2s[pix + x];
++				for (int x = 0; x < xm; x++) {
++					const XFLOAT ctf = g_ctfs[pix + x];
++					const XFLOAT inv = weight_norm_inverse * ctf * g_Minvsigma2s[pix + x];
++					inv_ctf_tab[pix + x] = inv * ctf;
++					ir_inv_tab[pix + x] = g_img_real[pix + x] * inv;
++					ii_inv_tab[pix + x] = g_img_imag[pix + x] * inv;
++				}
 +			}
 +		}
 +	}
@@ -326,7 +341,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
  
  	for (unsigned long img=0; img<imageCount; img++) {
  		if (!live_image[img])
-@@ -579,7 +724,13 @@
+@@ -579,7 +739,13 @@
  
  		AccOrientRows::Row *row = shared ? shared->row(s_eulers, img_x, img_y) : NULL;
  		if (row) acc.assign(3 * img_xy, (XFLOAT) 0.0);
@@ -334,14 +349,14 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +		if (use_z) zrows.orientation(g_weights + img * trans_num, significant_weight, (XFLOAT) 1.0);
 +#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(TT_BP_AVX512) && !defined(ACC_DOUBLE_PRECISION)
 +		if (use_z && !row && defer) {
-+			tt_bp_zrow_splat_avx512(zrows, s_eulers, img_x, img_y, img_y_half, xmax_y, inv_tab.data(), g_ctfs, g_img_real, g_img_imag, max_r2_vol, padding_factor, defer, bp_defer);
++			tt_bp_zrow_splat_avx512(zrows, s_eulers, img_x, img_y, img_y_half, xmax_y, inv_ctf_tab.data(), ir_inv_tab.data(), ii_inv_tab.data(), max_r2_vol, padding_factor, defer, bp_defer);
 +			continue;
 +		}
 +#endif
  		size_t pixel = 0;
  		for(int iy = 0; iy < img_y; iy++) {
  			int y = iy;
-@@ -587,14 +738,9 @@
+@@ -587,14 +753,9 @@
  				y = iy - img_y;
  			}
  
@@ -358,7 +373,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
  				alignas(MEM_ALIGN) XFLOAT zr[img_x], zi[img_x];
  				zrows.row(y, 0, xmax, zr, zi);
  				const XFLOAT sw = zrows.sw;
-@@ -614,6 +760,10 @@
+@@ -614,6 +775,10 @@
  				}
  			}
  			else
@@ -369,7 +384,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
  			for (unsigned long itrans = 0; itrans < trans_num; itrans++)
  			{
  				XFLOAT weight = g_weights[img * trans_num + itrans];
-@@ -671,6 +821,7 @@
+@@ -671,6 +836,7 @@
  					imag[x] += shifted_imag * my_weight;
  				}
  			}
@@ -377,7 +392,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
  
  			if (row)
  			{
-@@ -1401,3 +1552,6 @@
+@@ -1401,3 +1567,6 @@
  
  
  } // namespace
