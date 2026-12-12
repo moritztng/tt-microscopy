@@ -149,7 +149,8 @@ void shift_bg_nocenter(const double *img, int n, float norm, int dx, int dy,
 void mask_inplace_nocenter(const Tables &t, float bg, float *shifted);
 double forward_360_window_f64_centered(const Tables &t, const float *real, int cur, float scale,
                                        double *out_f64, bool need_power, int power_first,
-                                       double *spectrum_out);
+                                       double *spectrum_out, bool is_masked = false,
+                                       float mask_bg = 0.0f);
 
 // TT_RELION_RAW_SHM=<path>: lock-free shared-memory cache of raw n x n float32 particle images keyed by
 // part_id only (100% hit rate after iteration 1, bit-exact to .mrcs, ~54.6 GB for 105k x 360^2).

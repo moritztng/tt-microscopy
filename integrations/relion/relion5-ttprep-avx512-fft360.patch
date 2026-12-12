@@ -31,7 +31,8 @@
 +                        const bool need_power = (cur < n && !power_hit);
 +                        double hxi2 = TTPrep::forward_360_window_f64_centered(
 +                            tables, shifted, cur, scale, (double*)Fimg.data,
-+                            need_power, cur/2 + 1, need_power ? op.power_img.at(img_id).data : nullptr);
++                            need_power, cur/2 + 1, need_power ? op.power_img.at(img_id).data : nullptr,
++                            true, bg);
 +                        if (need_power)
 +                        {
 +                            op.highres_Xi2_img.at(img_id) = hxi2;

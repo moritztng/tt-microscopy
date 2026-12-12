@@ -2748,7 +2748,8 @@ static void shift_bg_nocenter_impl(const R *img, int n, float norm, int dx, int 
 __attribute__((target("avx512f,avx512vl,avx512dq,fma")))
 static double forward_360_window_f64_centered_avx512(
 	const Tables &t, const float *real, int cur, float scale,
-	double *out_f64, bool need_power, int power_first, double *spectrum_out)
+	double *out_f64, bool need_power, int power_first, double *spectrum_out,
+	bool is_masked, float mask_bg)
 {
 	static constexpr int N = 360, IX = 181, STRIDE = 192;
 	const int ox = cur / 2 + 1;
@@ -2766,10 +2767,30 @@ static double forward_360_window_f64_centered_avx512(
 	alignas(64) float tmp_re[IX * 16], tmp_im[IX * 16];
 	const __m512 half = _mm512_set1_ps(0.5f);
 
-	// 1. Row R2C FFTs in blocks of 16 rows
-	for (int y0 = 0; y0 < N; y0 += 16)
+	int y_lo = 0, y_hi = N;
+	if (is_masked)
 	{
-		const int ny = (y0 + 16 <= N) ? 16 : (N - y0);
+		while (y_lo < N && t.outer_l[y_lo] == N) y_lo++;
+		while (y_hi > y_lo && t.outer_l[y_hi - 1] == N) y_hi--;
+		const float dc = (float)N * mask_bg;
+		for (int y = 0; y < y_lo; y++)
+		{
+			freq_re[y * STRIDE] = dc;
+			if (cols > 1) std::memset(freq_re + y * STRIDE + 1, 0, (size_t)(cols - 1) * sizeof(float));
+			std::memset(freq_im + y * STRIDE, 0, (size_t)cols * sizeof(float));
+		}
+		for (int y = y_hi; y < N; y++)
+		{
+			freq_re[y * STRIDE] = dc;
+			if (cols > 1) std::memset(freq_re + y * STRIDE + 1, 0, (size_t)(cols - 1) * sizeof(float));
+			std::memset(freq_im + y * STRIDE, 0, (size_t)cols * sizeof(float));
+		}
+	}
+
+	// 1. Row R2C FFTs in blocks of 16 rows
+	for (int y0 = y_lo; y0 < y_hi; y0 += 16)
+	{
+		const int ny = (y0 + 16 <= y_hi) ? 16 : (y_hi - y0);
 		if (ny == 16)
 		{
 			for (int x = 0; x < N; x += 16)
@@ -3029,9 +3050,9 @@ void mask_inplace_nocenter(const Tables &t, float bg, float *shifted)
 
 double forward_360_window_f64_centered(const Tables &t, const float *real, int cur, float scale,
                                        double *out_f64, bool need_power, int power_first,
-                                       double *spectrum_out)
+                                       double *spectrum_out, bool is_masked, float mask_bg)
 {
-	return forward_360_window_f64_centered_avx512(t, real, cur, scale, out_f64, need_power, power_first, spectrum_out);
+	return forward_360_window_f64_centered_avx512(t, real, cur, scale, out_f64, need_power, power_first, spectrum_out, is_masked, mask_bg);
 }
 
 #if defined(__x86_64__) && defined(__GNUC__)
