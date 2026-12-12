@@ -2509,16 +2509,33 @@ static void fft180_16_avx512(__m512 *ar, __m512 *ai, __m512 *br, __m512 *bi)
 }
 
 __attribute__((target("avx512f,avx512vl,avx512dq,fma")))
-static void fft360_16_avx512(__m512 *ar, __m512 *ai, __m512 *br, __m512 *bi)
+static void fft360_16_from_freq_avx512(
+	const float *__restrict__ freq_re, const float *__restrict__ freq_im,
+	int stride, int x0, bool is_masked, int y_lo, int y_hi, __m512 outer_re,
+	__m512 *ar, __m512 *ai, __m512 *br, __m512 *bi)
 {
 	const __m512 invsq2 = _mm512_set1_ps(0.70710678118654752440f);
 	const __m512 zero = _mm512_setzero_ps();
+	const float *re_base = freq_re + x0;
+	const float *im_base = freq_im + x0;
+#define TT_LOAD_Y(y, vr, vi) do { \
+		const int _y = (y); \
+		if (is_masked && (_y < y_lo || _y >= y_hi)) { (vr) = outer_re; (vi) = zero; } \
+		else { (vr) = _mm512_load_ps(re_base + (size_t)_y * stride); (vi) = _mm512_load_ps(im_base + (size_t)_y * stride); } \
+	} while (0)
 	for (int l = 0; l < 45; l++)
 	{
-		__m512 x0r = ar[l],       x0i = ai[l],       x1r = ar[l + 45],  x1i = ai[l + 45];
-		__m512 x2r = ar[l + 90],  x2i = ai[l + 90],  x3r = ar[l + 135], x3i = ai[l + 135];
-		__m512 x4r = ar[l + 180], x4i = ai[l + 180], x5r = ar[l + 225], x5i = ai[l + 225];
-		__m512 x6r = ar[l + 270], x6i = ai[l + 270], x7r = ar[l + 315], x7i = ai[l + 315];
+		__m512 x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
+		__m512 x4r, x4i, x5r, x5i, x6r, x6i, x7r, x7i;
+		TT_LOAD_Y(l,       x0r, x0i);
+		TT_LOAD_Y(l + 45,  x1r, x1i);
+		TT_LOAD_Y(l + 90,  x2r, x2i);
+		TT_LOAD_Y(l + 135, x3r, x3i);
+		TT_LOAD_Y(l + 180, x4r, x4i);
+		TT_LOAD_Y(l + 225, x5r, x5i);
+		TT_LOAD_Y(l + 270, x6r, x6i);
+		TT_LOAD_Y(l + 315, x7r, x7i);
+#undef TT_LOAD_Y
 		__m512 a0r = _mm512_add_ps(x0r, x4r), a0i = _mm512_add_ps(x0i, x4i);
 		__m512 a1r = _mm512_sub_ps(x0r, x4r), a1i = _mm512_sub_ps(x0i, x4i);
 		__m512 a2r = _mm512_add_ps(x2r, x6r), a2i = _mm512_add_ps(x2i, x6i);
@@ -2886,34 +2903,8 @@ static double forward_360_window_f64_centered_avx512(
 	const __m512 vdc0 = _mm512_maskz_mov_ps((__mmask16)1, _mm512_set1_ps(dc));
 	for (int x0 = 0; x0 < cols; x0 += 16)
 	{
-		if (is_masked)
-		{
-			const __m512 outer_re = (x0 == 0) ? vdc0 : vzero;
-			for (int y = 0; y < y_lo; y++)
-			{
-				ar[y] = outer_re;
-				ai[y] = vzero;
-			}
-			for (int y = y_lo; y < y_hi; y++)
-			{
-				ar[y] = _mm512_load_ps(freq_re + y * STRIDE + x0);
-				ai[y] = _mm512_load_ps(freq_im + y * STRIDE + x0);
-			}
-			for (int y = y_hi; y < N; y++)
-			{
-				ar[y] = outer_re;
-				ai[y] = vzero;
-			}
-		}
-		else
-		{
-			for (int y = 0; y < N; y++)
-			{
-				ar[y] = _mm512_load_ps(freq_re + y * STRIDE + x0);
-				ai[y] = _mm512_load_ps(freq_im + y * STRIDE + x0);
-			}
-		}
-		fft360_16_avx512(ar, ai, br, bi);
+		const __m512 outer_re = (x0 == 0) ? vdc0 : vzero;
+		fft360_16_from_freq_avx512(freq_re, freq_im, STRIDE, x0, is_masked, y_lo, y_hi, outer_re, ar, ai, br, bi);
 
 		if (x0 < ox)
 		{
