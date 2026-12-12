@@ -9,7 +9,7 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 
 --- a/src/acc/cpu/cpu_kernels/BP.h
 +++ b/src/acc/cpu/cpu_kernels/BP.h
-@@ -9,6 +9,288 @@
+@@ -9,6 +9,264 @@
  #include "src/acc/acc_backprojector.h"
  #include "src/acc/cpu/cpu_kernels/helper.h"
  
@@ -30,61 +30,41 @@ Applies on top of relion5-sums-z + relion5-splat-sse:
 +	AccSplatPixel * __restrict__ dp,
 +	__m512 vxp, __m512 vyp, __m512 vzp, __m512 vreal, __m512 vimag, __m512 vfw)
 +{
-+	__m512 xy_lo = _mm512_unpacklo_ps(vxp, vyp);
-+	__m512 xy_hi = _mm512_unpackhi_ps(vxp, vyp);
-+	__m512 zr_lo = _mm512_unpacklo_ps(vzp, vreal);
-+	__m512 zr_hi = _mm512_unpackhi_ps(vzp, vreal);
-+	__m512 if_lo = _mm512_unpacklo_ps(vimag, vfw);
-+	__m512 if_hi = _mm512_unpackhi_ps(vimag, vfw);
++	__m512i xy_lo = _mm512_castps_si512(_mm512_unpacklo_ps(vxp, vyp));
++	__m512i xy_hi = _mm512_castps_si512(_mm512_unpackhi_ps(vxp, vyp));
++	__m512i zr_lo = _mm512_castps_si512(_mm512_unpacklo_ps(vzp, vreal));
++	__m512i zr_hi = _mm512_castps_si512(_mm512_unpackhi_ps(vzp, vreal));
++	__m512i if_lo = _mm512_castps_si512(_mm512_unpacklo_ps(vimag, vfw));
++	__m512i if_hi = _mm512_castps_si512(_mm512_unpackhi_ps(vimag, vfw));
++
++	__m512i xy_07 = _mm512_shuffle_i64x2(xy_lo, xy_hi, 0x44);
++	__m512i zr_07 = _mm512_shuffle_i64x2(zr_lo, zr_hi, 0x44);
++	__m512i if_07 = _mm512_shuffle_i64x2(if_lo, if_hi, 0x44);
++
++	const __m512i k0a = _mm512_setr_epi64(0, 8, 0, 1, 9, 0, 4, 12);
++	const __m512i k0b = _mm512_setr_epi64(0, 0, 0, 0, 0, 1, 0, 0);
++	const __m512i k1a = _mm512_setr_epi64(0, 5, 13, 0, 2, 10, 0, 3);
++	const __m512i k1b = _mm512_setr_epi64(4, 0, 0, 5, 0, 0, 2, 0);
++	const __m512i k2a = _mm512_setr_epi64(11, 0, 6, 14, 0, 7, 15, 0);
++	const __m512i k2b = _mm512_setr_epi64(0, 3, 0, 0, 6, 0, 0, 7);
++
 +	float *out = reinterpret_cast<float *>(dp);
++	__m512i o0 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(xy_07, k0a, zr_07), 0x24, k0b, if_07);
++	__m512i o1 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(xy_07, k1a, zr_07), 0x49, k1b, if_07);
++	__m512i o2 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(xy_07, k2a, zr_07), 0x92, k2b, if_07);
++	_mm512_storeu_si512(out + 0,  o0);
++	_mm512_storeu_si512(out + 16, o1);
++	_mm512_storeu_si512(out + 32, o2);
 +
-+	const __m512i i0_ab = _mm512_setr_epi32(0,1,16,17, 0,0, 2,3,18,19, 0,0, 0,0,0,0);
-+	const __m512i i0_de = _mm512_setr_epi32(0,0,0,0, 0,0, 0,0,0,0, 0,0, 0,1,16,17);
-+	const __m512i i0_c  = _mm512_setr_epi32(0,0,0,0, 0,1, 0,0,0,0, 2,3, 0,0,0,0);
-+	__m512 o0 = _mm512_permutex2var_ps(xy_lo, i0_ab, zr_lo);
-+	o0 = _mm512_mask_mov_ps(o0, 0xF000, _mm512_permutex2var_ps(xy_hi, i0_de, zr_hi));
-+	o0 = _mm512_mask_permutexvar_ps(o0, 0x0C30, i0_c, if_lo);
-+	_mm512_storeu_ps(out + 0, o0);
-+
-+	const __m512i i1_de = _mm512_setr_epi32(0,0, 2,3,18,19, 0,0, 0,0,0,0, 0,0, 0,0);
-+	const __m512i i1_ab = _mm512_setr_epi32(0,0, 0,0,0,0, 0,0, 4,5,20,21, 0,0, 6,7);
-+	const __m512i i1_fc = _mm512_setr_epi32(0,1, 0,0,0,0, 2,3, 0,0,0,0, 20,21, 0,0);
-+	__m512 o1 = _mm512_permutex2var_ps(xy_hi, i1_de, zr_hi);
-+	o1 = _mm512_mask_mov_ps(o1, 0xCF00, _mm512_permutex2var_ps(xy_lo, i1_ab, zr_lo));
-+	o1 = _mm512_mask_mov_ps(o1, 0x30C3, _mm512_permutex2var_ps(if_hi, i1_fc, if_lo));
-+	_mm512_storeu_ps(out + 16, o1);
-+
-+	const __m512i i2_ab = _mm512_setr_epi32(22,23, 0,0, 0,0,0,0,0,0, 0,0,0,0,0,0);
-+	const __m512i i2_de = _mm512_setr_epi32(0,0, 0,0, 4,5,20,21, 0,0, 6,7,22,23, 0,0);
-+	const __m512i i2_cf = _mm512_setr_epi32(0,0, 6,7, 0,0,0,0, 20,21, 0,0,0,0, 22,23);
-+	__m512 o2 = _mm512_permutex2var_ps(xy_hi, i2_de, zr_hi);
-+	o2 = _mm512_mask_mov_ps(o2, 0x0003, _mm512_permutex2var_ps(xy_lo, i2_ab, zr_lo));
-+	o2 = _mm512_mask_mov_ps(o2, 0xC30C, _mm512_permutex2var_ps(if_lo, i2_cf, if_hi));
-+	_mm512_storeu_ps(out + 32, o2);
-+
-+	const __m512i i3_ab = _mm512_setr_epi32(8,9,24,25, 0,0, 10,11,26,27, 0,0, 0,0,0,0);
-+	const __m512i i3_de = _mm512_setr_epi32(0,0,0,0, 0,0, 0,0,0,0, 0,0, 8,9,24,25);
-+	const __m512i i3_c  = _mm512_setr_epi32(0,0,0,0, 8,9, 0,0,0,0, 10,11, 0,0,0,0);
-+	__m512 o3 = _mm512_permutex2var_ps(xy_lo, i3_ab, zr_lo);
-+	o3 = _mm512_mask_mov_ps(o3, 0xF000, _mm512_permutex2var_ps(xy_hi, i3_de, zr_hi));
-+	o3 = _mm512_mask_permutexvar_ps(o3, 0x0C30, i3_c, if_lo);
-+	_mm512_storeu_ps(out + 48, o3);
-+
-+	const __m512i i4_de = _mm512_setr_epi32(0,0, 10,11,26,27, 0,0, 0,0,0,0, 0,0, 0,0);
-+	const __m512i i4_ab = _mm512_setr_epi32(0,0, 0,0,0,0, 0,0, 12,13,28,29, 0,0, 14,15);
-+	const __m512i i4_fc = _mm512_setr_epi32(8,9, 0,0,0,0, 10,11, 0,0,0,0, 28,29, 0,0);
-+	__m512 o4 = _mm512_permutex2var_ps(xy_hi, i4_de, zr_hi);
-+	o4 = _mm512_mask_mov_ps(o4, 0xCF00, _mm512_permutex2var_ps(xy_lo, i4_ab, zr_lo));
-+	o4 = _mm512_mask_mov_ps(o4, 0x30C3, _mm512_permutex2var_ps(if_hi, i4_fc, if_lo));
-+	_mm512_storeu_ps(out + 64, o4);
-+
-+	const __m512i i5_ab = _mm512_setr_epi32(30,31, 0,0, 0,0,0,0,0,0, 0,0,0,0,0,0);
-+	const __m512i i5_de = _mm512_setr_epi32(0,0, 0,0, 12,13,28,29, 0,0, 14,15,30,31, 0,0);
-+	const __m512i i5_cf = _mm512_setr_epi32(0,0, 14,15, 0,0,0,0, 28,29, 0,0,0,0, 30,31);
-+	__m512 o5 = _mm512_permutex2var_ps(xy_hi, i5_de, zr_hi);
-+	o5 = _mm512_mask_mov_ps(o5, 0x0003, _mm512_permutex2var_ps(xy_lo, i5_ab, zr_lo));
-+	o5 = _mm512_mask_mov_ps(o5, 0xC30C, _mm512_permutex2var_ps(if_lo, i5_cf, if_hi));
-+	_mm512_storeu_ps(out + 80, o5);
++	__m512i xy_8f = _mm512_shuffle_i64x2(xy_lo, xy_hi, 0xEE);
++	__m512i zr_8f = _mm512_shuffle_i64x2(zr_lo, zr_hi, 0xEE);
++	__m512i if_8f = _mm512_shuffle_i64x2(if_lo, if_hi, 0xEE);
++	__m512i o3 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(xy_8f, k0a, zr_8f), 0x24, k0b, if_8f);
++	__m512i o4 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(xy_8f, k1a, zr_8f), 0x49, k1b, if_8f);
++	__m512i o5 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(xy_8f, k2a, zr_8f), 0x92, k2b, if_8f);
++	_mm512_storeu_si512(out + 48, o3);
++	_mm512_storeu_si512(out + 64, o4);
++	_mm512_storeu_si512(out + 80, o5);
 +}
 +static __attribute__((noinline)) void tt_bp_zrow_splat_avx512(
 +	const CpuKernels::ZRows &zrows, const XFLOAT *s_eulers,
