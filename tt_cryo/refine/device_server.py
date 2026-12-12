@@ -487,7 +487,7 @@ def main():
             prev_spl = spl
             def _carry(old, new):
                 if old is not None and new is not None and old is not new and hasattr(new, "slept_s"):
-                    for _a in ("slept_s", "sync_spin_s", "prep_s", "put_s", "enq_s", "read_s"):
+                    for _a in ("slept_s", "sync_spin_s", "prep_s", "put_s", "enq_s", "read_s", "init_s"):
                         setattr(new, _a, getattr(new, _a, 0.0) + getattr(old, _a, 0.0))
                 return new
             try:
@@ -820,10 +820,11 @@ def main():
     if spl_n:
         extra = ""
         if spl is not None and hasattr(spl, "slept_s"):
-            extra = " slept_s=%.3f spin_s=%.3f prep_s=%.3f put_s=%.3f enq_s=%.3f read_s=%.3f" % (
+            extra = " slept_s=%.3f spin_s=%.3f prep_s=%.3f put_s=%.3f enq_s=%.3f read_s=%.3f init_s=%.3f" % (
                 spl.slept_s, spl.sync_spin_s,
                 getattr(spl, "prep_s", 0.0), getattr(spl, "put_s", 0.0),
-                getattr(spl, "enq_s", 0.0), getattr(spl, "read_s", 0.0))
+                getattr(spl, "enq_s", 0.0), getattr(spl, "read_s", 0.0),
+                getattr(spl, "init_s", 0.0))
         print("TTSPLATS chip=%s calls=%d s=%.3f%s" % (os.environ.get("TT_VISIBLE_DEVICES", "?"), spl_n, spl_s, extra), file=sys.stderr, flush=True)
     if spl is not None and hasattr(spl, "close"):
         spl.close()

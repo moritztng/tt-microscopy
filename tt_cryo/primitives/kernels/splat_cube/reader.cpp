@@ -882,6 +882,22 @@ void kernel_main() {
         }
         return;
     }
+    if (MODE == 6) {
+        // Fast on-device zeroing of the resident cube volume across all cores at DRAM bandwidth.
+        const auto so = TensorAccessor(o_args, get_common_arg_val<uint32_t>(4), OB);
+        const uint32_t first = get_arg_val<uint32_t>(0), n = get_arg_val<uint32_t>(1);
+        cb_reserve_back(cb_o, 1);
+        const uint32_t lo_ = get_write_ptr(cb_o);
+        for (uint32_t o = 0; o < OB; o += CHUNK) noc_async_read(so.get_noc_addr(0, o), lo_ + o, OB - o < CHUNK ? OB - o : CHUNK);
+        noc_async_read_barrier();
+        for (uint32_t j = 0; j < CB / 4; ++j) v[j] = 0;
+        const int32_t* deal = reinterpret_cast<const int32_t*>(lo_) + 4 * first;
+        for (uint32_t i = 0; i < n; ++i, deal += 4) {
+            const uint32_t c = (uint32_t)deal[0];
+            store(c);
+        }
+        return;
+    }
     if (MODE == 2) {
         // The job's form. The volume is the cube tensor, a page a cube. The host deals the cubes (four words each:
         // page, origin) so that the cores get alike; this core takes n of them from `first` and adds the batch's nh

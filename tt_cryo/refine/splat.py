@@ -227,6 +227,7 @@ class Chip:
         from tt_cryo.primitives import core_split
 
         from ..primitives.kdir import kernel_dir
+        t_init0 = time.perf_counter()
         self.ttnn, self.dev, self.r, self.pf, self.C, self.S, self.O, self.I = ttnn, dev, r, pf, C, C + 1, planes, images
         if acc64 is None:
             acc64 = os.environ.get("TT_RELION_SPLAT_ACC64", "0") == "1"
@@ -244,11 +245,10 @@ class Chip:
         self.procs = procs                                  # 2: both dataflow processors of a tile, a cube each
         tab, self.share, _ = deal(self.org, ncores * procs, C)
         self.tab = self._put(tab.reshape(1, -1))
-        try:
-            self.vol = ttnn.zeros((len(self.org), self.S**3 * self._vw), dtype=ttnn.int32,
-                                  layout=ttnn.ROW_MAJOR_LAYOUT, device=dev)
-        except Exception:
-            self.vol = self._put(np.zeros((len(self.org), self.S**3 * self._vw), np.uint32))
+        self.vol = ttnn.allocate_tensor_on_device(
+            ttnn.Shape([len(self.org), self.S**3 * self._vw]),
+            ttnn.int32, ttnn.ROW_MAJOR_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG,
+        )
         self.out = None
         self.head, self.norm = self._put(np.zeros((2 * planes, HW), np.uint32)), self._put(np.zeros((1, planes * 3), np.uint32))
         self._hdr = np.zeros((2 * planes, HW), np.uint32)
@@ -266,6 +266,7 @@ class Chip:
         self.put_s = 0.0
         self.enq_s = 0.0
         self.read_s = 0.0
+        self.init_s = 0.0
         self._inflight = None
         self._async = os.environ.get("TT_RELION_SPLAT_ASYNC", "1") not in ("", "0")
         pbytes = 4 if self.bf16 else 8
@@ -288,6 +289,8 @@ class Chip:
         )
         self._sec_acc_cache = {}
         self._cfg_descs = (ttnn.ReaderConfigDescriptor(), ttnn.WriterConfigDescriptor())
+        self._run(6, 0, self.head)
+        self.init_s = time.perf_counter() - t_init0
 
     def flush(self):
         """Wait for any in-flight async splat batch on CQ-0 and release its temporary device buffers."""
