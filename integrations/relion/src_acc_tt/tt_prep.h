@@ -235,9 +235,17 @@ void cache_store_ctf(long part_id, int ydim, int xdim, const double *ctf_in);
 void trans2_pack(const double *fimg_reim, const double *ctf,
                  float *dst_re, float *dst_im, size_t n,
                  float inv_scale, bool do_ctf_div);
+void trans2_pack_circle(const double *fimg_reim, const double *ctf,
+                        float *dst_re, float *dst_im,
+                        long cur_dim, long cur_x, long old_y, long old_x,
+                        float inv_scale, bool do_ctf_div);
 void trans3_deinterleave(const double *dm_reim, const double *dn_reim,
                          float *dst_re, float *dst_im,
                          float *dst_nre, float *dst_nim, size_t n);
+void trans3_deinterleave_circle(const double *dm_reim, const double *dn_reim,
+                                float *dst_re, float *dst_im,
+                                float *dst_nre, float *dst_nim,
+                                long cur_dim, long cur_x, long old_y, long old_x);
 
 // Vectorized 2048-bucket histogram + argmax and bucket-collect helpers for
 // convertAllSquaredDifferencesToWeights (tt_fast_sort).

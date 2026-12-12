@@ -1897,6 +1897,41 @@ void trans2_pack(const double *fimg_reim, const double *ctf,
 	}
 }
 
+void trans2_pack_circle(const double *fimg_reim, const double *ctf,
+                        float *dst_re, float *dst_im,
+                        long cur_dim, long cur_x, long old_y, long old_x,
+                        float inv_scale, bool do_ctf_div)
+{
+	static const bool has_avx512 = __builtin_cpu_supports("avx512f");
+	static const bool has_avx2 = __builtin_cpu_supports("avx2");
+	const long R = cur_dim / 2;
+	const long R2 = R * R;
+	for (long y = 0; y < cur_dim; y++)
+	{
+		const long dy = (y <= R) ? y : (cur_dim - y);
+		const long rem = R2 - dy * dy;
+		long xlim = (rem >= 0) ? ((long)std::sqrt((double)rem) + 2) : 0;
+		if (xlim > cur_x) xlim = cur_x;
+		const long sy = (y < R) ? y : (y - cur_dim + old_y);
+		const double *rm = fimg_reim + 2L * sy * old_x;
+		const long base = y * cur_x;
+		const double *rc = do_ctf_div ? (ctf + base) : nullptr;
+		if (has_avx512) trans2_pack_avx512(rm, rc, dst_re + base, dst_im + base, (size_t)xlim, inv_scale, do_ctf_div);
+		else if (has_avx2) trans2_pack_avx2(rm, rc, dst_re + base, dst_im + base, (size_t)xlim, inv_scale, do_ctf_div);
+		else
+		{
+			for (long i = 0; i < xlim; i++)
+			{
+				float pc = inv_scale;
+				if (do_ctf_div && std::fabs(rc[i]) > 1e-8)
+					pc = (float)((double)pc / rc[i]);
+				dst_re[base + i] = (float)(rm[2 * i] * (double)pc);
+				dst_im[base + i] = (float)(rm[2 * i + 1] * (double)pc);
+			}
+		}
+	}
+}
+
 #if defined(__x86_64__) && defined(__GNUC__)
 #pragma GCC push_options
 #pragma GCC target("avx512f")
@@ -2083,6 +2118,40 @@ void trans3_deinterleave(const double *dm_reim, const double *dn_reim,
 			dst_im[i] = (float)dm_reim[2 * i + 1];
 			dst_nre[i] = (float)dn_reim[2 * i];
 			dst_nim[i] = (float)dn_reim[2 * i + 1];
+		}
+	}
+}
+
+void trans3_deinterleave_circle(const double *dm_reim, const double *dn_reim,
+                                float *dst_re, float *dst_im,
+                                float *dst_nre, float *dst_nim,
+                                long cur_dim, long cur_x, long old_y, long old_x)
+{
+	static const bool has_avx512 = __builtin_cpu_supports("avx512f");
+	static const bool has_avx2 = __builtin_cpu_supports("avx2");
+	const long R = cur_dim / 2;
+	const long R2 = R * R;
+	for (long y = 0; y < cur_dim; y++)
+	{
+		const long dy = (y <= R) ? y : (cur_dim - y);
+		const long rem = R2 - dy * dy;
+		long xlim = (rem >= 0) ? ((long)std::sqrt((double)rem) + 2) : 0;
+		if (xlim > cur_x) xlim = cur_x;
+		const long sy = (y < R) ? y : (y - cur_dim + old_y);
+		const double *rm = dm_reim + 2L * sy * old_x;
+		const double *rn = dn_reim + 2L * sy * old_x;
+		const long base = y * cur_x;
+		if (has_avx512) trans3_deinterleave_avx512(rm, rn, dst_re + base, dst_im + base, dst_nre + base, dst_nim + base, (size_t)xlim);
+		else if (has_avx2) trans3_deinterleave_avx2(rm, rn, dst_re + base, dst_im + base, dst_nre + base, dst_nim + base, (size_t)xlim);
+		else
+		{
+			for (long i = 0; i < xlim; i++)
+			{
+				dst_re[base + i] = (float)rm[2 * i];
+				dst_im[base + i] = (float)rm[2 * i + 1];
+				dst_nre[base + i] = (float)rn[2 * i];
+				dst_nim[base + i] = (float)rn[2 * i + 1];
+			}
 		}
 	}
 }
